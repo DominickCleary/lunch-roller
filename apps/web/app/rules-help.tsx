@@ -146,6 +146,66 @@ export function RulesHelp({
                   ? 'Boosts, reductions, bets and place purchases reopen immediately after each roll for the next spin.'
                   : `Boosts, reductions, bets and place purchases reopen ${preferences.postDrawDelayMinutes} minutes after each roll for the next spin.`}
               </p>
+              <section aria-labelledby="rules-attendance">
+                <h3 id="rules-attendance">
+                  Attendance and lunch qualification
+                </h3>
+                <p>
+                  This is the team policy for claiming the attendance reward.
+                  The app records a self-check-in but does not verify the meal;
+                  check in only when every condition below is met.
+                </p>
+                <ul>
+                  <li>
+                    The normal lunch window is <strong>11:30–14:00</strong>{' '}
+                    local time in <strong>{today.schedule.timezone}</strong> on
+                    the draw date. 11:30 is included and 14:00 is not. Eat after
+                    the result is published and on that same local date.
+                  </li>
+                  <li>
+                    A required work meeting, employer-directed travel or site
+                    visit, or scheduled company event extends the window only
+                    when it leaves no uninterrupted 30-minute meal period during
+                    the normal window. The conflict must be documented or
+                    assigned before the normal window; optional or deliberately
+                    arranged conflicts do not qualify. Finish the meal within 60
+                    minutes after the later of the conflict ending or the result
+                    being published, and by 16:00 at the latest. An unavoidable
+                    medical event or existing health, disability, or religious
+                    accommodation gets the same extension after the restriction
+                    ends. If several work conflicts apply, use the last one.
+                  </li>
+                  <li>
+                    You must personally eat food prepared, sold, or supplied by
+                    the winning place. Who bought it, when it was bought, and
+                    whether it is takeaway, delivered, leftovers, or provided
+                    free of charge do not matter.
+                  </li>
+                  <li>
+                    Food from the winner must make up at least 50% of the edible
+                    food in your lunch, estimated by ordinary serving weight.
+                    This is what “primary portion” means. Any kind of food
+                    counts, including snacks, biscuits, desserts, sides, and
+                    condiments; it need not be a named main. Exclude packaging
+                    and parts not intended to be eaten; no weighing is required.
+                    All food eaten during the applicable window counts together,
+                    even across sittings or when later food is called a snack.
+                    Food from elsewhere counts in the total. Exactly 50%
+                    qualifies; less does not.
+                  </li>
+                </ul>
+                <p>
+                  For example, a biscuit from the winner followed an hour later
+                  by a salad from elsewhere can qualify, but only if food from
+                  the winner still makes up at least half of the food eaten.
+                  Calling the salad a snack does not change the calculation.
+                  Check-in is technically available after the draw until
+                  midnight in the draw’s timezone, but that does not extend the
+                  meal window. Personal errands, sleeping late, and preference
+                  do not extend it. You do not need to disclose private medical
+                  or religious details. There is no partial reward.
+                </p>
+              </section>
               <section aria-labelledby="rules-tokens">
                 <h3 id="rules-tokens">Tokens and places</h3>
                 <dl className="rules-values">
@@ -155,8 +215,8 @@ export function RulesHelp({
                       <strong>
                         +{amount(economy.attendanceReward)} tokens
                       </strong>
-                      , once per person after today’s draw and before midnight
-                      in the draw’s timezone.
+                      , once per person after a qualifying lunch. Check in after
+                      today’s draw and before midnight in the draw’s timezone.
                     </dd>
                   </div>
                   <div>

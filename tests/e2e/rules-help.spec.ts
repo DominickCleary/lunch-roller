@@ -56,6 +56,23 @@ test('navbar Help explains current rules, refreshes changed settings, and works 
   await help.click()
   await expect(modal).toBeVisible()
   const tokens = modal.getByRole('region', { name: 'Tokens and places' })
+  const attendance = modal.getByRole('region', {
+    name: 'Attendance and lunch qualification',
+  })
+  await expect(attendance).toContainText('11:30–14:00')
+  await expect(attendance).toContainText('no uninterrupted 30-minute meal')
+  await expect(attendance).toContainText('by 16:00 at the latest')
+  await expect(attendance).toContainText('at least 50%')
+  await expect(attendance).toContainText('primary portion')
+  await expect(attendance).toContainText('Any kind of food counts')
+  await expect(attendance).toContainText('including snacks, biscuits, desserts')
+  await expect(attendance).toContainText(
+    'a biscuit from the winner followed an hour later',
+  )
+  await expect(attendance).toContainText(
+    'Calling the salad a snack does not change the calculation.',
+  )
+  await expect(attendance).toContainText('There is no partial reward.')
   await expect(tokens).toContainText('+13 tokens')
   await expect(tokens).toContainText('7 tokens · ×1.4 weight')
   await expect(tokens).toContainText('11 tokens · ×0.6 weight')
