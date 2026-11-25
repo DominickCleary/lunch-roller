@@ -147,63 +147,93 @@ export function RulesHelp({
                   : `Boosts, reductions, bets and place purchases reopen ${preferences.postDrawDelayMinutes} minutes after each roll for the next spin.`}
               </p>
               <section aria-labelledby="rules-attendance">
-                <h3 id="rules-attendance">
-                  Attendance and lunch qualification
-                </h3>
+                <h3 id="rules-attendance">The Lunch Compliance Act</h3>
                 <p>
-                  This is the team policy for claiming the attendance reward.
-                  The app records a self-check-in but does not verify the meal;
-                  check in only when every condition below is met.
+                  By checking in, the participant solemnly declares compliance
+                  with the following Articles. Enforcement rests upon honour and
+                  the participant’s remaining sense of shame.
                 </p>
-                <ul>
-                  <li>
-                    The normal lunch window is <strong>11:30–14:00</strong>{' '}
-                    local time in <strong>{today.schedule.timezone}</strong> on
-                    the draw date. 11:30 is included and 14:00 is not. Eat after
-                    the result is published and on that same local date.
-                  </li>
-                  <li>
-                    A required work meeting, employer-directed travel or site
-                    visit, or scheduled company event extends the window only
-                    when it leaves no uninterrupted 30-minute meal period during
-                    the normal window. The conflict must be documented or
-                    assigned before the normal window; optional or deliberately
-                    arranged conflicts do not qualify. Finish the meal within 60
-                    minutes after the later of the conflict ending or the result
-                    being published, and by 16:00 at the latest. An unavoidable
-                    medical event or existing health, disability, or religious
-                    accommodation gets the same extension after the restriction
-                    ends. If several work conflicts apply, use the last one.
-                  </li>
-                  <li>
-                    You must personally eat food prepared, sold, or supplied by
-                    the winning place. Who bought it, when it was bought, and
-                    whether it is takeaway, delivered, leftovers, or provided
-                    free of charge do not matter.
-                  </li>
-                  <li>
-                    Food from the winner must make up at least 50% of the edible
-                    food in your lunch, estimated by ordinary serving weight.
-                    This is what “primary portion” means. Any kind of food
+                <div className="lunch-rules-grid">
+                  <div className="lunch-rule-card">
+                    <h4>Article I · The appointed hour</h4>
+                    <div className="lunch-rule-value">11:30–14:00</div>
+                    <p>
+                      Local time in <strong>{today.schedule.timezone}</strong>.
+                      Eat after the result is published, on the draw date. 11:30
+                      is included; 14:00 is not.
+                    </p>
+                  </div>
+                  <div className="lunch-rule-card">
+                    <h4>Article II · The primary portion</h4>
+                    <div className="lunch-rule-value">At least 50%</div>
+                    <p>
+                      Food from the winner must be the primary portion of your
+                      lunch, estimated by serving weight. Exactly half
+                      qualifies. No weighing required.
+                    </p>
+                  </div>
+                </div>
+                <div className="lunch-rule-copy">
+                  <h4>Article III · Lawful provisions</h4>
+                  <p>
+                    The participant shall personally consume food prepared,
+                    sold, or supplied by the winning place. Any kind of food
                     counts, including snacks, biscuits, desserts, sides, and
-                    condiments; it need not be a named main. Exclude packaging
-                    and parts not intended to be eaten; no weighing is required.
-                    All food eaten during the applicable window counts together,
-                    even across sittings or when later food is called a snack.
-                    Food from elsewhere counts in the total. Exactly 50%
-                    qualifies; less does not.
-                  </li>
-                </ul>
-                <p>
-                  For example, a biscuit from the winner followed an hour later
-                  by a salad from elsewhere can qualify, but only if food from
-                  the winner still makes up at least half of the food eaten.
-                  Calling the salad a snack does not change the calculation.
-                  Check-in is technically available after the draw until
-                  midnight in the draw’s timezone, but that does not extend the
-                  meal window. Personal errands, sleeping late, and preference
-                  do not extend it. You do not need to disclose private medical
-                  or religious details. There is no partial reward.
+                    condiments. It need not be a named main. Exclude packaging
+                    and inedible parts.
+                  </p>
+                  <p>
+                    Payment by the participant is not required. Prior purchase,
+                    takeaway, delivery, leftovers, and gifts shall be equally
+                    valid. The Wheel demands lunch, not a receipt.
+                  </p>
+                </div>
+                <aside
+                  className="lunch-rule-example"
+                  aria-label="Lunch example"
+                >
+                  <h4>Article IV · The Biscuit Defence</h4>
+                  <p>
+                    All food eaten during the lunch window counts together. A
+                    biscuit from the winner followed an hour later by a salad
+                    from elsewhere qualifies only if the winner’s food still
+                    makes up at least half. Calling the salad a snack does not
+                    change the calculation. Nomenclature shall not defeat the
+                    jurisdiction of lunch.
+                  </p>
+                </aside>
+                <details className="lunch-rule-exceptions">
+                  <summary>
+                    Article V · Meetings, misfortune and other exemptions
+                  </summary>
+                  <div>
+                    <p>
+                      A required work meeting, employer-directed travel or site
+                      visit, or scheduled company event qualifies only if it
+                      leaves no uninterrupted 30-minute meal period during the
+                      normal window. The conflict must be documented or assigned
+                      beforehand. Optional or deliberately arranged conflicts do
+                      not qualify.
+                    </p>
+                    <p>
+                      Finish within 60 minutes after the later of the conflict
+                      ending or the result being published, and by 16:00 at the
+                      latest. If several work conflicts apply, use the last one.
+                    </p>
+                    <p>
+                      An unavoidable medical event or existing health,
+                      disability, or religious accommodation gets the same
+                      extension after the restriction ends. You need not
+                      disclose private details. Personal errands, sleeping late,
+                      and preference do not extend the window.
+                    </p>
+                  </div>
+                </details>
+                <p className="lunch-rule-note">
+                  Check in after eating and before midnight in the draw’s
+                  timezone. The check-in deadline does not extend the lunch
+                  window. No partial reward shall be awarded. The Wheel does not
+                  issue fractional absolution.
                 </p>
               </section>
               <section aria-labelledby="rules-tokens">

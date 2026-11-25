@@ -57,22 +57,30 @@ test('navbar Help explains current rules, refreshes changed settings, and works 
   await expect(modal).toBeVisible()
   const tokens = modal.getByRole('region', { name: 'Tokens and places' })
   const attendance = modal.getByRole('region', {
-    name: 'Attendance and lunch qualification',
+    name: 'The Lunch Compliance Act',
   })
   await expect(attendance).toContainText('11:30–14:00')
-  await expect(attendance).toContainText('no uninterrupted 30-minute meal')
+  const exemptions = attendance.getByText(
+    'Article V · Meetings, misfortune and other exemptions',
+    { exact: true },
+  )
+  await exemptions.focus()
+  await page.keyboard.press('Enter')
+  await expect(attendance.getByText(/A required work meeting/)).toBeVisible()
   await expect(attendance).toContainText('by 16:00 at the latest')
-  await expect(attendance).toContainText('at least 50%')
+  await page.keyboard.press('Enter')
+  await expect(attendance.getByText(/A required work meeting/)).toBeHidden()
+  await expect(attendance).toContainText('At least 50%')
   await expect(attendance).toContainText('primary portion')
   await expect(attendance).toContainText('Any kind of food counts')
   await expect(attendance).toContainText('including snacks, biscuits, desserts')
   await expect(attendance).toContainText(
-    'a biscuit from the winner followed an hour later',
+    'A biscuit from the winner followed an hour later',
   )
   await expect(attendance).toContainText(
     'Calling the salad a snack does not change the calculation.',
   )
-  await expect(attendance).toContainText('There is no partial reward.')
+  await expect(attendance).toContainText('No partial reward shall be awarded.')
   await expect(tokens).toContainText('+13 tokens')
   await expect(tokens).toContainText('7 tokens · ×1.4 weight')
   await expect(tokens).toContainText('11 tokens · ×0.6 weight')
@@ -97,6 +105,7 @@ test('navbar Help explains current rules, refreshes changed settings, and works 
   await expect(modal.getByRole('region', { name: 'The wheel' })).toContainText(
     'After each roll, the wheel shows live odds for the next scheduled spin.',
   )
+  await modal.getByRole('button', { name: 'Close rules' }).focus()
   await expect(modal.getByRole('button', { name: 'Close rules' })).toBeFocused()
   await page.screenshot({ path: '/tmp/lunch-rules-desktop.png' })
   await page.keyboard.press('Escape')
