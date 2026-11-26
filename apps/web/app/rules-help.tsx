@@ -149,92 +149,96 @@ export function RulesHelp({
               <section aria-labelledby="rules-attendance">
                 <h3 id="rules-attendance">The Lunch Compliance Act</h3>
                 <p>
-                  By checking in, the participant solemnly declares compliance
-                  with the following Articles. Enforcement rests upon honour and
-                  the participant’s remaining sense of shame.
+                  The purpose of this Act is to encourage collective
+                  participation, shared experiences and good-faith adherence to
+                  the decisions of the Wheel, rather than the mere accumulation
+                  of Lunch Tokens™.
                 </p>
-                <div className="lunch-rules-grid">
-                  <div className="lunch-rule-card">
-                    <h4>Article I · The appointed hour</h4>
-                    <div className="lunch-rule-value">11:30–14:00</div>
-                    <p>
-                      Local time in <strong>{today.schedule.timezone}</strong>.
-                      Eat after the result is published, on the draw date. 11:30
-                      is included; 14:00 is not.
-                    </p>
-                  </div>
-                  <div className="lunch-rule-card">
-                    <h4>Article II · The primary portion</h4>
-                    <div className="lunch-rule-value">At least 50%</div>
-                    <p>
-                      Food from the winner must be the primary portion of your
-                      lunch, estimated by serving weight. Exactly half
-                      qualifies. No weighing required.
-                    </p>
-                  </div>
+                <p>
+                  By checking in, participants declare that they have complied
+                  with the following Articles. Enforcement is based on the
+                  honour system.
+                </p>
+                <div className="lunch-rule-article">
+                  <h4>Article I · The appointed hour</h4>
+                  <p>
+                    Lunch must be eaten between 11:30 and 14:00 (Europe/Dublin),
+                    after the result has been published and on the day of the
+                    draw.
+                  </p>
                 </div>
-                <div className="lunch-rule-copy">
+                <div className="lunch-rule-article">
+                  <h4>Article II · The primary portion</h4>
+                  <p>
+                    At least 50% of your lunch must come from the winning
+                    establishment, based on serving weight. No weighing is
+                    required; use your best judgement.
+                  </p>
+                </div>
+                <div className="lunch-rule-article">
                   <h4>Article III · Lawful provisions</h4>
                   <p>
-                    The participant shall personally consume food prepared,
-                    sold, or supplied by the winning place. Any kind of food
-                    counts, including snacks, biscuits, desserts, sides, and
-                    condiments. It need not be a named main. Exclude packaging
-                    and inedible parts.
+                    Any food prepared, sold or supplied by the winning
+                    establishment counts, including snacks, desserts, sides and
+                    condiments. It does not have to be a main course, but you
+                    must eat it yourself.
                   </p>
                   <p>
-                    Payment by the participant is not required. Prior purchase,
-                    takeaway, delivery, leftovers, and gifts shall be equally
-                    valid. The Wheel demands lunch, not a receipt.
+                    You do not have to pay for the food yourself. Prior
+                    purchases, takeaway, delivery, leftovers and gifts are all
+                    valid.
                   </p>
                 </div>
-                <aside
-                  className="lunch-rule-example"
-                  aria-label="Lunch example"
-                >
-                  <h4>Article IV · The Biscuit Defence</h4>
+                <div className="lunch-rule-article">
+                  <h4>Article IV · The aggregation of provisions</h4>
                   <p>
-                    All food eaten during the lunch window counts together. A
-                    biscuit from the winner followed an hour later by a salad
-                    from elsewhere qualifies only if the winner’s food still
-                    makes up at least half. Calling the salad a snack does not
-                    change the calculation. Nomenclature shall not defeat the
-                    jurisdiction of lunch.
+                    All food eaten during your lunch window, including any
+                    extension, counts towards the 50% requirement.
                   </p>
-                </aside>
-                <details className="lunch-rule-exceptions">
-                  <summary>
-                    Article V · Meetings, misfortune and other exemptions
-                  </summary>
-                  <div>
-                    <p>
-                      A required work meeting, employer-directed travel or site
-                      visit, or scheduled company event qualifies only if it
-                      leaves no uninterrupted 30-minute meal period during the
-                      normal window. The conflict must be documented or assigned
-                      beforehand. Optional or deliberately arranged conflicts do
-                      not qualify.
-                    </p>
-                    <p>
-                      Finish within 60 minutes after the later of the conflict
-                      ending or the result being published, and by 16:00 at the
-                      latest. If several work conflicts apply, use the last one.
-                    </p>
-                    <p>
-                      An unavoidable medical event or existing health,
-                      disability, or religious accommodation gets the same
-                      extension after the restriction ends. You need not
-                      disclose private details. Personal errands, sleeping late,
-                      and preference do not extend the window.
-                    </p>
-                  </div>
-                </details>
-                <p className="lunch-rule-note">
-                  Check in after eating and before midnight in the draw’s
-                  timezone. The check-in deadline does not extend the lunch
-                  window. No partial reward shall be awarded. The Wheel does not
-                  issue fractional absolution.
-                </p>
+                  <p>
+                    Eating a biscuit from the winner and a salad from elsewhere
+                    an hour later does not qualify unless the biscuit makes up
+                    at least half of the total. Calling the salad a snack does
+                    not change this.
+                  </p>
+                </div>
+                <div className="lunch-rule-article">
+                  <h4>Article V · Meetings, misfortune and other exemptions</h4>
+                  <p>
+                    An extension is permitted if a required work meeting,
+                    employer-directed travel or scheduled company event leaves
+                    you without an uninterrupted 30-minute period for lunch.
+                    Optional or deliberately arranged conflicts do not qualify.
+                  </p>
+                  <p>
+                    You must finish eating within 60 minutes of the conflict
+                    ending or the result being published, whichever is later,
+                    and no later than 16:00. If there are multiple qualifying
+                    conflicts, the last one applies.
+                  </p>
+                  <p>
+                    The same extension applies to unavoidable medical events and
+                    existing health, disability or religious accommodations.
+                  </p>
+                </div>
+                <div className="lunch-rule-article">
+                  <h4>Article VI · Declaration of compliance</h4>
+                  <p>
+                    You must check in after eating and before midnight on the
+                    day of the draw. The check-in deadline does not extend your
+                    lunch window.
+                  </p>
+                </div>
+                <div className="lunch-rule-article">
+                  <h4>Article VII · Good faith</h4>
+                  <p>
+                    Participants are expected to follow both the rules and the
+                    spirit of the Act. Deliberately exploiting loopholes to earn
+                    Lunch Tokens™ without genuinely participating is considered
+                    non-compliance.
+                  </p>
+                  <p>No receipts, photographs or other proof are required.</p>
+                </div>
               </section>
               <section aria-labelledby="rules-tokens">
                 <h3 id="rules-tokens">Tokens and places</h3>
