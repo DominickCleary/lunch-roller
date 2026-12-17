@@ -454,6 +454,14 @@ test('calendar view includes day-only token corrections and earned rewards', asy
   await panel.getByRole('button', { name: 'Today', exact: true }).click()
   await expect(panel.getByLabel('Calendar date')).toHaveValue(date)
   await expect(
+    panel.getByRole('region', { name: 'Draw influence positions' }),
+  ).toHaveCount(0)
+  await expect(
+    panel.getByRole('img', {
+      name: 'Net boost and anti-boost tokens after refunds',
+    }),
+  ).toBeVisible()
+  await expect(
     panel.getByRole('heading', { name: /Activity on/ }),
   ).toBeVisible()
   await expect(panel.locator('.activity-timeline')).toContainText(
@@ -712,11 +720,24 @@ test('pauses wheel purchases and bets after the roll and reopens after the confi
   ).not.toHaveAttribute('title', /Opens at/)
 })
 
-test('position detail shows active anti-boosts and omits refunded positions', async ({
+test('compares saved token costs and units, including refunds and changes in unit price', async ({
   page,
 }) => {
+  const revised = {
+    ...canceledBoostSample,
+    entries: canceledBoostSample.entries.map((entry) =>
+      entry.participantId === alex && entry.placeId === sushi
+        ? { ...entry, delta: -7 }
+        : entry,
+    ),
+    positions: canceledBoostSample.positions?.map((position) =>
+      position.participantId === alex && position.placeId === sushi
+        ? { ...position, boostTokens: 7 }
+        : position,
+    ),
+  }
   await page.route('**/api/v1/activity?*', (route) =>
-    route.fulfill({ json: canceledBoostSample }),
+    route.fulfill({ json: revised }),
   )
   await page.goto('/')
   await page.getByRole('tab', { name: 'Activity' }).click()
@@ -724,18 +745,48 @@ test('position detail shows active anti-boosts and omits refunded positions', as
   const positions = activity.getByRole('region', {
     name: 'Draw influence positions',
   })
-  await positions.getByText('Who holds these positions?').click()
-  const morganPosition = positions
-    .getByRole('row')
-    .filter({ hasText: 'Morgan' })
-    .filter({ hasText: 'Sushi' })
-  await expect(morganPosition.getByRole('cell').nth(3)).toHaveText('1')
+  const boosts = positions.getByRole('meter', { name: 'Sushi boost backing' })
+  const reductions = positions.getByRole('meter', {
+    name: 'Sushi reduction backing',
+  })
+  await expect(boosts).toHaveAttribute(
+    'aria-valuetext',
+    '12 tokens from 2 units of boost',
+  )
+  await expect(reductions).toHaveAttribute(
+    'aria-valuetext',
+    '5 tokens from 1 unit of reduction',
+  )
+  await expect(boosts).toHaveAttribute('max', '12')
+  await expect(reductions).toHaveAttribute('max', '12')
+  for (const width of [1440, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+    const support = await boosts.boundingBox()
+    const opposition = await reductions.boundingBox()
+    if (!support || !opposition)
+      throw new Error('Restaurant comparison must be visible.')
+    expect(Math.abs(support.width - opposition.width)).toBeLessThan(1)
+    expect(opposition.x + opposition.width).toBeLessThanOrEqual(width)
+  }
+  await positions.getByRole('button', { name: 'By person' }).focus()
+  await page.keyboard.press('Enter')
+  const matrix = positions.getByRole('region', {
+    name: 'Person by restaurant backing matrix',
+  })
   await expect(
-    positions
-      .getByRole('row')
-      .filter({ hasText: 'Alex' })
-      .filter({ hasText: 'Pizza' }),
-  ).toHaveCount(0)
+    matrix.getByRole('cell', { name: /^Morgan at Sushi/ }),
+  ).toContainText('−5')
+  await expect(
+    matrix.getByRole('cell', { name: /^Alex at Sushi/ }),
+  ).toContainText('+7')
+  await expect(
+    matrix.getByRole('cell', { name: 'Alex at Pizza: no active position' }),
+  ).toBeVisible()
+  await expect(activity.locator('.activity-timeline')).toContainText(
+    'Withdrew a boost',
+  )
+  await positions.getByRole('button', { name: 'By restaurant' }).click()
+  await expect(boosts).toHaveAttribute('value', '12')
 })
 
 test('activity totals and trend subtract boost and anti-boost refunds', async ({
@@ -906,10 +957,23 @@ test('shows the schedule, activity, positions and bet board without changing ide
   const positions = panel.getByRole('region', {
     name: 'Draw influence positions',
   })
-  await expect(positions).toContainText('Staged · editable')
-  await expect(positions).toContainText('↑ 2')
-  await expect(positions).toContainText('↓ 1')
-  await positions.getByText('Who holds these positions?').click()
+  await expect(positions).toContainText('Staged')
+  await expect(
+    positions.getByRole('meter', { name: 'Sushi boost backing' }),
+  ).toHaveAttribute('value', '10')
+  await expect(
+    positions.getByRole('meter', { name: 'Sushi reduction backing' }),
+  ).toHaveAttribute('value', '5')
+  const headings = await panel
+    .getByRole('heading', { level: 3 })
+    .allTextContents()
+  expect(headings.indexOf('Positions for the draw')).toBeLessThan(
+    headings.indexOf('Game and token activity'),
+  )
+  expect(headings.indexOf('Influence over time')).toBeLessThan(
+    headings.indexOf('Game and token activity'),
+  )
+  await positions.getByRole('button', { name: 'By person' }).click()
   await expect(positions).toContainText('Alex')
   await expect(positions).toContainText('Morgan')
   await expect(panel.locator('.bet-board-panel .bet-board')).toContainText(
