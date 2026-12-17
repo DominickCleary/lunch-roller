@@ -2,6 +2,7 @@
 
 import type { HealthLevel, Place } from '@lunch/contracts'
 import { useState } from 'react'
+import { defaultWheelColor } from '../lib/wheel-colors'
 import { HealthSelect } from './health-label'
 import './place-controls.css'
 
@@ -124,7 +125,7 @@ function PlaceColourControl({
   onSave: (value: string | null) => Promise<void>
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const value = draft ?? place.wheelColor ?? automaticColor ?? '#d6a53c'
+  const value = draft ?? place.wheelColor ?? automaticColor ?? defaultWheelColor
   return (
     <div className="place-colour-control">
       <label>

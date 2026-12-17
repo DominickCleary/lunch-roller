@@ -122,19 +122,17 @@ test.afterAll(async () => {
 })
 
 function gradientEnds(gradient: string): number[] {
-  // CSSOM may expand a two-position stop into two stops of the same colour.
-  const ranges: { color: string; end: number }[] = []
-  for (const match of gradient.matchAll(
-    /(rgb\([^)]*\)) ([\d.]+)deg(?: ([\d.]+)deg)?/g,
-  )) {
-    const color = match[1]!
-    const end = Number(match[3] ?? match[2])
-    if (ranges.at(-1)?.color === color) ranges[ranges.length - 1]!.end = end
-    else ranges.push({ color, end })
+  // Each fill contributes two stops. Adjacent fills meet at the midpoint of the blend.
+  const angles = Array.from(
+    gradient.matchAll(/([\d.]+(?:e[+-]?\d+)?)deg/gi),
+    (match) => Number(match[1]),
+  )
+  const ends = []
+  for (let index = 1; index < angles.length; index += 2) {
+    const end = angles[index]!
+    ends.push((end + (angles[index + 1] ?? end)) / 2)
   }
-  return ranges
-    .filter((range) => range.color !== 'rgb(50, 56, 58)')
-    .map((range) => range.end)
+  return ends
 }
 
 async function wheelGradient(page: Page): Promise<string> {

@@ -480,15 +480,15 @@ function ActivityTrend({
         className="activity-trend-chart"
         viewBox="0 0 700 224"
         role="img"
-        aria-labelledby="trend-title trend-desc"
+        aria-labelledby="trend-title"
+        aria-describedby="trend-desc"
       >
         <title id="trend-title">
           Net boost and anti-boost tokens after refunds
         </title>
         <desc id="trend-desc">
-          The lines show net influence tokens after refunds in timestamp order
-          for this selection. They describe token actions, not restaurant odds
-          or outstanding positions.
+          Each line follows token spending during this selection. Purchases
+          raise the total and refunds lower it. Times are shown in {timezone}.
         </desc>
         {Array.from(ticks, (value) => {
           const yPosition = y(value)
@@ -528,10 +528,6 @@ function ActivityTrend({
         <path d={path('boost')} className="trend-boost-line" />
         <path d={path('reduce')} className="trend-reduce-line" />
       </svg>
-      <p className="activity-chart-note">
-        Net tokens committed · workplace local time · refunds reduce the
-        corresponding influence total
-      </p>
       <div className="activity-trend-legend" aria-hidden="true">
         <span>
           <i className="legend-boost" />
@@ -1018,6 +1014,30 @@ export function DailyActivity({
               })}
             </ul>
           )}
+          {scope === 'draw' && data.positions && data.positions.length > 0 && (
+            <DrawPositions
+              positions={data.positions}
+              localDate={selectedDate}
+            />
+          )}
+          {entries.some((entry) =>
+            ['boost', 'reduce', 'boost-refund', 'reduce-refund'].includes(
+              entry.kind,
+            ),
+          ) && (
+            <section className="activity-panel activity-trend-panel">
+              <div className="activity-panel-heading">
+                <div>
+                  <h3>Influence over time</h3>
+                  <p>Boost and reduction spending after refunds · {timezone}</p>
+                </div>
+                <span className="activity-live-indicator">
+                  {current?.refreshing ? 'Updating' : 'Live · 30 sec'}
+                </span>
+              </div>
+              <ActivityTrend entries={entries} timezone={timezone} />
+            </section>
+          )}
           <section className="activity-panel event-timeline-panel">
             <div className="activity-panel-heading">
               <div>
@@ -1299,30 +1319,6 @@ export function DailyActivity({
               </p>
             )}
           </section>
-          {scope === 'draw' && data.positions && data.positions.length > 0 && (
-            <DrawPositions
-              positions={data.positions}
-              localDate={selectedDate}
-            />
-          )}
-          {entries.some((entry) =>
-            ['boost', 'reduce', 'boost-refund', 'reduce-refund'].includes(
-              entry.kind,
-            ),
-          ) && (
-            <section className="activity-panel activity-trend-panel">
-              <div className="activity-panel-heading">
-                <div>
-                  <h3>Influence over time</h3>
-                  <p>When the group spent tokens to move restaurant weights</p>
-                </div>
-                <span className="activity-live-indicator">
-                  {current?.refreshing ? 'Updating' : 'Live · 30 sec'}
-                </span>
-              </div>
-              <ActivityTrend entries={entries} timezone={timezone} />
-            </section>
-          )}
           {scope === 'draw' && data.bets.length > 0 && (
             <section className="activity-panel bet-board-panel">
               <div className="activity-panel-heading">

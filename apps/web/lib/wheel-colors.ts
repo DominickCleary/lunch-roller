@@ -1,19 +1,21 @@
 import type { Draw } from '@lunch/contracts'
 
 const wheelColors = [
-  '#ffba49',
-  '#346cdb',
-  '#ef6274',
-  '#24b691',
-  '#aa6ad6',
-  '#e88136',
-  '#008ea8',
-  '#95bd44',
-  '#e75499',
-  '#647dd1',
-  '#efa845',
-  '#61bbd0',
+  '#cda655', // brass
+  '#2e6962', // deep verdigris
+  '#a75444', // terracotta
+  '#416780', // slate blue
+  '#98a66f', // sage
+  '#83465b', // mulberry
+  '#d5b889', // sandstone
+  '#608f91', // patinated copper
+  '#b77b4f', // burnished copper
+  '#695575', // plum
+  '#626d3f', // olive
+  '#bd8275', // rose clay
 ] as const
+
+export const defaultWheelColor = wheelColors[0]
 
 type WheelOption = { probability: number; wheelColor?: string | null }
 
@@ -62,7 +64,7 @@ export function resolveWheelColors(options: readonly WheelOption[]): string[] {
       variety: distanceToNearest(channels, usedChannels),
     }))
     // Keep neighbours distinct, then maximize variety across the whole wheel.
-    const distinct = choices.filter((choice) => choice.distance >= 140 ** 2)
+    const distinct = choices.filter((choice) => choice.distance >= 68 ** 2)
     const best = distinct.length
       ? distinct.sort(
           (a, b) =>
@@ -82,15 +84,27 @@ export function wheelColorsByPlace(
   return new Map(options.map((place, i) => [place.placeId, colors[i]!]))
 }
 
-export function wheelLabelColor(background: string) {
-  const [r, g, b] = rgb(background).map((value) => {
+function luminance(color: string) {
+  const [r, g, b] = rgb(color).map((value) => {
     const channel = value / 255
     return channel <= 0.04045
       ? channel / 12.92
       : ((channel + 0.055) / 1.055) ** 2.4
   })
-  const luminance = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
-  return luminance > 0.179 ? '#000000' : '#ffffff'
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+}
+
+const ink = '#171d1a'
+const parchment = '#fbf3e1'
+const minimumLightFill = (luminance(ink) + 0.05) * 4.5 - 0.05
+const maximumDarkFill = (luminance(parchment) + 0.05) / 4.5 - 0.05
+
+export function wheelLabelColor(background: string) {
+  const lightness = luminance(background)
+  if (lightness >= minimumLightFill) return ink
+  if (lightness <= maximumDarkFill) return parchment
+  // Some custom mid-tones need full black or white to keep small odds legible.
+  return lightness >= 0.175 ? '#000000' : '#ffffff'
 }
 
 const percent = new Intl.NumberFormat('en-GB', {

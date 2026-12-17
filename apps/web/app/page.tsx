@@ -1233,21 +1233,33 @@ export default function Home() {
       }
     })
   }, [wheelOptions, sliceColors])
+  const visibleSlices = useMemo(
+    () => slices.filter((slice) => slice.end > slice.start),
+    [slices],
+  )
+  const matchingEdges = visibleSlices.filter(
+    (slice, index) =>
+      slice.wheelColor &&
+      visibleSlices.length > 1 &&
+      slice.color.toLowerCase() ===
+        visibleSlices.at(index - 1)?.color.toLowerCase(),
+  )
   const gradient = useMemo(() => {
-    if (!slices.length) return 'var(--surface-muted)'
-    const hasSeams = slices.filter((slice) => slice.probability > 0).length > 1
-    const stops = slices.flatMap(({ start, end, color }) => {
-      if (end <= start) return []
-      const seam = hasSeams ? Math.min(0.35, (end - start) / 8) : 0
-      return seam
-        ? [
-            `#32383a ${start}deg ${start + seam}deg`,
-            `${color} ${start + seam}deg ${end}deg`,
-          ]
-        : [`${color} ${start}deg ${end}deg`]
+    if (!visibleSlices.length) return 'var(--surface-muted)'
+    let fillStart = 0
+    const stops = visibleSlices.map(({ start, end, color }, index) => {
+      const next = visibleSlices[index + 1]
+      // Centre a sub-degree blend on the true boundary to smooth diagonal edges.
+      // Limit it on both sides so even the thinnest slice keeps its solid fill.
+      const inset = next
+        ? Math.min(0.08, (end - start) / 8, (next.end - next.start) / 8)
+        : 0
+      const stop = `${color} ${fillStart}deg ${end - inset}deg`
+      fillStart = end + inset
+      return stop
     })
     return `conic-gradient(${stops.join(',')})`
-  }, [slices])
+  }, [visibleSlices])
   const pointerColor =
     spin || activeReplay
       ? animationPointerColor
@@ -2193,9 +2205,7 @@ export default function Home() {
                     style={{
                       color: opening ? 'var(--opening-pointer)' : pointerColor,
                     }}
-                  >
-                    ◀
-                  </div>
+                  />
                   <div
                     ref={wheelRef}
                     data-spin-phase={
@@ -2222,24 +2232,44 @@ export default function Home() {
                         : 'Empty lunch wheel'
                     }
                   >
-                    {slices.map((slice) => {
+                    {matchingEdges.map((slice) => (
+                      <span
+                        key={slice.placeId}
+                        className="wheel-colour-divider"
+                        aria-hidden="true"
+                        style={{
+                          backgroundColor: slice.ink,
+                          transform: `rotate(${slice.start}deg)`,
+                        }}
+                      />
+                    ))}
+                    {visibleSlices.map((slice) => {
                       const leftSide = (slice.mid + wheelRotation) % 360 > 180
+                      const narrow = slice.probability < 0.05
                       return (
                         <span
-                          className="wheel-label"
+                          className={
+                            narrow
+                              ? 'wheel-label wheel-label-narrow'
+                              : 'wheel-label'
+                          }
                           key={slice.placeId}
                           title={slice.name}
                           style={{
                             color: slice.ink,
-                            fontSize:
-                              slice.probability < 0.05
-                                ? `clamp(10px, ${Math.max(1.8, slice.probability * 75)}cqw, 22px)`
-                                : undefined,
-                            transform: `translate(-50%, -50%) rotate(${slice.mid}deg) translateY(-30cqw) rotate(${leftSide ? 90 : -90}deg)`,
+                            fontSize: narrow
+                              ? `clamp(10px, ${Math.max(1.35, slice.probability * 65)}cqw, 20px)`
+                              : undefined,
+                            transform: `translate(-50%, -50%) rotate(${slice.mid}deg) translateY(${narrow ? -35 : -30}cqw) rotate(${leftSide ? 90 : -90}deg)`,
                           }}
                         >
                           <span
                             className="wheel-label-name"
+                            style={
+                              slice.probability < 0.015
+                                ? { backgroundColor: slice.color }
+                                : undefined
+                            }
                             title={`${slice.name} · ${slice.chance}`}
                           >
                             {slice.name}

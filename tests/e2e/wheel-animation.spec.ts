@@ -90,10 +90,7 @@ function toRgb(color: string) {
 function wheelGradientColors(gradient: string) {
   return [...gradient.matchAll(/rgb\([^)]*\)/g)]
     .map((match) => match[0])
-    .filter(
-      (color, index, stops) =>
-        color !== stops[index - 1] && color !== 'rgb(50, 56, 58)',
-    )
+    .filter((color, index, stops) => color !== stops[index - 1])
 }
 
 async function expectPointerColor(page: Page, rotation: number) {
@@ -253,7 +250,8 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
   ).json()
   const places = base.odds.slice(0, 3)
   expect(places).toHaveLength(3)
-  const customColors = ['#E65342', '#397EA8', '#8549BB']
+  const customColors = ['#32383A', '#397EA8', '#8549BB']
+  let fills: (string | null)[] = customColors
   let probabilities = [0.5, 0.46, 0.04]
   await page.addInitScript(
     (id) => localStorage.setItem('lunch-roller.participant-id', id),
@@ -268,7 +266,7 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
         odds: places.map((place, index) => ({
           ...place,
           probability: probabilities[index],
-          wheelColor: customColors[index],
+          wheelColor: fills[index],
         })),
       },
     }),
@@ -313,13 +311,41 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
     )
   }
 
+  await expect(wheel.locator('.wheel-colour-divider')).toHaveCount(0)
+  fills = ['#32383A', null, '#32383a']
+  await page.reload()
+  await expect(wheel.locator('.wheel-colour-divider')).toHaveCount(1)
+  fills = [null, null, null]
   probabilities = [0.949999, 0.05, 0.000001]
   await page.reload()
   for (const width of [1440, 320]) {
     await page.setViewportSize({ width, height: 900 })
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme })
+      await expect(page.locator('html')).toHaveAttribute(
+        'data-theme',
+        colorScheme,
+      )
       await expect(labels).toHaveCount(3)
+      const automatic = wheelGradientColors(
+        await wheel.evaluate((node) => getComputedStyle(node).backgroundImage),
+      )
+      expect(new Set(automatic).size).toBe(3)
+      expect(automatic[0]).toBe(toRgb('#cda655'))
+      await expect(wheel.locator('.wheel-colour-divider')).toHaveCount(0)
+      expect(
+        await wheel.evaluate((node) =>
+          parseFloat(getComputedStyle(node).borderTopWidth),
+        ),
+      ).toBeLessThanOrEqual(3)
+      for (const [index, place] of places.entries()) {
+        await expect(
+          page
+            .locator('.odds-row')
+            .filter({ hasText: place.name })
+            .locator('.odds-color'),
+        ).toHaveCSS('background-color', automatic[index]!)
+      }
       await expect(narrowLabel).toBeVisible()
       await expect(narrowLabel).not.toBeEmpty()
       expect(
