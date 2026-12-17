@@ -20,26 +20,27 @@ const entryLabels: Record<string, string> = {
   'bet-payout': 'Bet payout',
 }
 
-export function TokenEntryDescription({
-  entry,
-}: {
-  entry: TokenActivityEntry
-}) {
+type LedgerRow = TokenActivityEntry & { count?: number }
+
+export function TokenEntryDescription({ entry }: { entry: LedgerRow }) {
   const label = entryLabels[entry.kind] ?? entry.kind.replaceAll('-', ' ')
+  const placeName = entry.placeName ?? entry.attendancePlaceName
+  const drawDate =
+    entry.betLocalDate ??
+    entry.influenceLocalDate ??
+    entry.attendanceLocalDate ??
+    entry.inferredDrawLocalDate
   return (
     <span className="token-entry-description">
-      <span className="token-entry-title">{label}</span>
-      {entry.placeName && (
-        <span className="token-entry-place">{entry.placeName}</span>
-      )}
-      {entry.betLocalDate && (
+      <span className="token-entry-title">
+        {label}
+        {entry.count ? ` ×${entry.count}` : ''}
+      </span>
+      {placeName && <span className="token-entry-place">{placeName}</span>}
+      {drawDate && (
         <span className="token-entry-date">
-          Draw {formatDrawDate(entry.betLocalDate)}
-        </span>
-      )}
-      {entry.influenceLocalDate && (
-        <span className="token-entry-date">
-          Draw {formatDrawDate(entry.influenceLocalDate)}
+          Draw {formatDrawDate(drawDate)}
+          {entry.inferredDrawLocalDate ? ' · inferred' : ''}
         </span>
       )}
       {entry.reason && (
@@ -50,22 +51,26 @@ export function TokenEntryDescription({
 }
 
 /** Combine adjacent influence purchases while keeping other ledger activity ordered. */
-export function combineInfluenceEntries(entries: TokenActivityEntry[]) {
-  const combined: TokenActivityEntry[] = []
+export function recentLedgerRows(entries: TokenActivityEntry[]) {
+  const combined: LedgerRow[] = []
   for (const entry of entries) {
     const previous = combined.at(-1)
     if (
       previous &&
       (previous.kind === 'boost' || previous.kind === 'reduce') &&
       previous.kind === entry.kind &&
+      previous.placeId === entry.placeId &&
       previous.placeName === entry.placeName &&
+      previous.inferredDrawLocalDate === entry.inferredDrawLocalDate &&
       previous.influenceLocalDate === entry.influenceLocalDate
     ) {
       combined[combined.length - 1] = {
         ...previous,
         delta: previous.delta + entry.delta,
+        count: (previous.count ?? 1) + 1,
       }
     } else {
+      if (combined.length === 5) break
       combined.push(entry)
     }
   }
@@ -82,6 +87,7 @@ const betStatuses: Record<BetView['status'], string> = {
 
 export function WalletBets({ bets }: { bets: BetView[] }) {
   const [showAll, setShowAll] = useState(false)
+  if (!bets.length) return null
   const visibleBets = showAll ? bets : bets.slice(0, 5)
 
   return (
@@ -99,33 +105,29 @@ export function WalletBets({ bets }: { bets: BetView[] }) {
           </button>
         )}
       </div>
-      {bets.length ? (
-        <ul className="token-bet-list">
-          {visibleBets.map((bet) => (
-            <li className="token-bet" key={bet.id}>
-              <div className="token-bet-main">
-                <strong>{bet.placeName}</strong>
-                <span>{formatDrawDate(bet.localDate)}</span>
-              </div>
-              <div className="token-bet-detail">
+      <ul className="token-bet-list">
+        {visibleBets.map((bet) => (
+          <li className="token-bet" key={bet.id}>
+            <div className="token-bet-main">
+              <strong>{bet.placeName}</strong>
+              <span>{formatDrawDate(bet.localDate)}</span>
+            </div>
+            <div className="token-bet-detail">
+              <span>
+                {bet.stake} token{bet.stake === 1 ? '' : 's'} staked
+              </span>
+              <span className={`token-bet-status token-bet-${bet.status}`}>
+                {betStatuses[bet.status]}
+              </span>
+              {bet.payout !== null && (
                 <span>
-                  {bet.stake} token{bet.stake === 1 ? '' : 's'} staked
+                  {bet.payout} token{bet.payout === 1 ? '' : 's'} paid out
                 </span>
-                <span className={`token-bet-status token-bet-${bet.status}`}>
-                  {betStatuses[bet.status]}
-                </span>
-                {bet.payout !== null && (
-                  <span>
-                    {bet.payout} token{bet.payout === 1 ? '' : 's'} paid out
-                  </span>
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="empty-note">No bets placed yet.</p>
-      )}
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

@@ -130,6 +130,64 @@ it('accepts enriched activity while supplying defaults for saved wallet receipts
   )
 })
 
+it('accepts draw outcomes, attendance attribution and saved bet receipts', () => {
+  const personId = 'ca982f50-f7c6-4eb3-8572-28fa01106ed7'
+  const restaurantId = 'ca982f50-f7c6-4eb3-8572-28fa01106ed8'
+  const betId = 'ca982f50-f7c6-4eb3-8572-28fa01106ed9'
+  const activity = dailyActivityResponse.parse({
+    localDate: '2026-10-21',
+    timezone: 'Europe/Dublin',
+    entries: [
+      {
+        id: personId,
+        participantId: personId,
+        participantName: 'Alex',
+        kind: 'attendance',
+        delta: 10,
+        reason: null,
+        createdAt: '2026-10-21T10:00:00Z',
+        attendanceLocalDate: '2026-10-20',
+      },
+    ],
+    bets: [],
+    draws: [
+      {
+        id: betId,
+        localDate: '2026-10-21',
+        timezone: 'Europe/Dublin',
+        placeId: restaurantId,
+        placeName: 'Sushi',
+        drawnAt: '2026-10-21T11:30:00Z',
+        snapshot: [{ placeId: restaurantId, name: 'Sushi', probability: 1 }],
+      },
+    ],
+    betActions: [
+      {
+        id: personId,
+        participantId: personId,
+        participantName: 'Alex',
+        createdAt: '2026-10-21T09:00:00Z',
+        action: 'placed',
+        bet: {
+          id: betId,
+          localDate: '2026-10-21',
+          placeId: restaurantId,
+          placeName: 'Sushi',
+          stake: 5,
+          status: 'open',
+          payout: null,
+          probability: null,
+          updatedAt: '2026-10-21T09:00:00Z',
+          settledAt: null,
+        },
+      },
+    ],
+  })
+  expect(activity.entries[0]?.attendanceLocalDate).toBe('2026-10-20')
+  expect(activity.draws?.[0]?.placeName).toBe('Sushi')
+  expect(activity.betActions?.[0]?.action).toBe('placed')
+})
+
 it('validates betting stake and configurable close minutes', () => {
   expect(defaultGamePreferences.maxBetsPerPlayer).toBe(1)
   for (const maxBetsPerPlayer of [1, 2, 100])
@@ -343,8 +401,9 @@ it('validates a versioned, bounded wheel animation plan', () => {
     startsAt: '2026-10-21T11:30:03.000Z',
   }
   expect(wheelAnimation.parse(plan)).toEqual(plan)
+  expect(wheelAnimation.parse({ ...plan, version: 2 }).version).toBe(2)
   for (const patch of [
-    { version: 2 },
+    { version: 3 },
     { rotation: 360 },
     { rotation: -1 },
     { durationMs: Infinity },
@@ -352,6 +411,13 @@ it('validates a versioned, bounded wheel animation plan', () => {
     { startsAt: 'invalid' },
   ])
     expect(wheelAnimation.safeParse({ ...plan, ...patch }).success).toBe(false)
+})
+
+it('allows resetting a wheel colour or supplying a full RGB hex value', () => {
+  for (const color of [null, '#00ff88', '#AB17eF'])
+    expect(updatePlace.parse({ wheelColor: color }).wheelColor).toBe(color)
+  for (const color of ['red', '#aaa', '#12345678', '#gh0000'])
+    expect(updatePlace.safeParse({ wheelColor: color }).success).toBe(false)
 })
 
 it('validates configurable spin time and direct weight/refund requests', () => {

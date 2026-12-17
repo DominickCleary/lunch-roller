@@ -1,4 +1,5 @@
-import type { Draw, WheelAnimation } from '@lunch/contracts'
+import type { Draw, TodayResponse, WheelAnimation } from '@lunch/contracts'
+import { wheelOpeningTurnMs } from '@lunch/domain'
 
 /** Historical/offline DTO fallback; current server responses always supply a plan. */
 export function animationPlan(result: Draw): WheelAnimation {
@@ -27,30 +28,58 @@ export function animationPlan(result: Draw): WheelAnimation {
   }
 }
 
-/** Cubic friction: fast early turns, then several seconds crossing the last few degrees. */
+export function openingRotation(elapsedMs: number) {
+  return (Math.max(0, elapsedMs) / wheelOpeningTurnMs) * 360
+}
+
 export function spinRotation(plan: WheelAnimation, elapsedMs: number): number {
   const progress = Math.max(0, Math.min(1, elapsedMs / plan.durationMs))
-  return (plan.turns * 360 + plan.rotation) * (1 - (1 - progress) ** 3)
+  const end = plan.turns * 360 + plan.rotation
+  if (plan.version === 1) return end * (1 - (1 - progress) ** 3)
+  // The first turn matches the visible wheel even before its result arrives.
+  if (elapsedMs <= wheelOpeningTurnMs) return openingRotation(elapsedMs)
+  const remainingMs = plan.durationMs - wheelOpeningTurnMs
+  const remainingAngle = end - 360
+  if (remainingAngle <= 0) return end
+  const remaining = Math.max(0, (plan.durationMs - elapsedMs) / remainingMs)
+  const exponent = openingRotation(remainingMs) / remainingAngle
+  return end - remainingAngle * remaining ** exponent
 }
 export function spinIsLive(plan: WheelAnimation, serverNow: number): boolean {
   return (
-    serverNow >= Date.parse(plan.startsAt) - 4000 &&
+    serverNow >= Date.parse(plan.startsAt) - (plan.version === 1 ? 4000 : 0) &&
     serverNow < Date.parse(plan.startsAt) + plan.durationMs
   )
 }
 
-/** Estimate server time at the network midpoint, then advance on a monotonic clock. */
+/** Keep an established clock when the server timestamp falls within the request's travel time. */
 export function serverClockAnchor(
-  serverTime: string | undefined,
+  timing: Pick<TodayResponse, 'serverTime' | 'serverSentAt'>,
   requestedAt: number,
   receivedAt: number,
   fallbackNow: number,
+  previous?: { serverMs: number; clientMs: number } | null,
 ) {
-  const parsed = serverTime ? Date.parse(serverTime) : NaN
+  const serverStart = Date.parse(timing.serverTime ?? '')
+  if (!Number.isFinite(serverStart))
+    return previous ?? { serverMs: fallbackNow, clientMs: receivedAt }
+  const processingMs = Date.parse(timing.serverSentAt ?? '') - serverStart
+  const roundTrip = receivedAt - requestedAt
+  // Older servers only supply a start time. Allow for timestamp rounding on fast requests.
+  const serverElapsed =
+    processingMs >= 0 && processingMs <= roundTrip + 1
+      ? Math.min(processingMs, roundTrip)
+      : 0
+  if (previous) {
+    const offset = previous.serverMs - previous.clientMs
+    if (
+      serverStart >= requestedAt + offset - 1 &&
+      serverStart + serverElapsed <= receivedAt + offset + 1
+    )
+      return previous
+  }
   return {
-    serverMs: Number.isFinite(parsed) ? parsed : fallbackNow,
-    clientMs: Number.isFinite(parsed)
-      ? (requestedAt + receivedAt) / 2
-      : receivedAt,
+    serverMs: serverStart + serverElapsed / 2,
+    clientMs: (requestedAt + receivedAt) / 2,
   }
 }

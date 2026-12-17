@@ -105,6 +105,8 @@ it('archives a zero-multiplier winner after saving and settling the draw once', 
   expect(result.placeId).toBe(place.id)
   expect(result.snapshot).toHaveLength(1)
   expect(result.snapshot[0]).toMatchObject({
+    removedAfterDraw: true,
+    postDrawProbability: 0,
     placeId: place.id,
     probability: 1,
     name: place.name,

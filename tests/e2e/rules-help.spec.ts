@@ -73,6 +73,9 @@ test('navbar Help explains current rules, refreshes changed settings, and works 
   await expect(attendance).toContainText(
     'Calling the salad a snack does not change this.',
   )
+  await expect(attendance).toContainText(
+    'betting and influence close for the next scheduled spin',
+  )
   await expect(attendance).toContainText('Article VII · Good faith')
   await expect(attendance).toContainText(
     'No receipts, photographs or other proof are required.',

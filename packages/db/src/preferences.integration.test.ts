@@ -5,6 +5,7 @@ import { createDatabase } from './index'
 import { GameService } from './operations'
 import {
   attendance,
+  bettingMarkets,
   draws,
   participants,
   places,
@@ -120,12 +121,12 @@ it('persists validated preferences and reports authoritative check-in status per
   const firstDraw = remember(await service.drawIfDue(firstDrawAt))
   expect(firstDraw).not.toBeNull()
   const firstDrawId = firstDraw!.id
-  expect(await service.attendanceStatus(first.id, firstDrawAt)).toEqual({
+  expect(await service.attendanceStatus(first.id, firstDrawAt)).toMatchObject({
     drawId: firstDrawId,
     checkedIn: false,
     open: true,
   })
-  expect(await service.attendanceStatus(second.id, firstDrawAt)).toEqual({
+  expect(await service.attendanceStatus(second.id, firstDrawAt)).toMatchObject({
     drawId: firstDrawId,
     checkedIn: false,
     open: true,
@@ -146,7 +147,7 @@ it('persists validated preferences and reports authoritative check-in status per
       firstDrawAt,
     ),
   ).toEqual(initialReward)
-  expect(await service.attendanceStatus(first.id, firstDrawAt)).toEqual({
+  expect(await service.attendanceStatus(first.id, firstDrawAt)).toMatchObject({
     drawId: firstDrawId,
     checkedIn: true,
     open: true,
@@ -169,14 +170,14 @@ it('persists validated preferences and reports authoritative check-in status per
     service.setPreferences({ ...configured, maxWalkMinutes: 0 }),
   ).rejects.toMatchObject({ status: 400, code: 'INVALID_PREFERENCES' })
   const nextDrawAt = new Date('2199-07-23T12:00:00Z')
-  expect(await service.attendanceStatus(first.id, nextDrawAt)).toEqual({
-    drawId: null,
-    checkedIn: false,
+  expect(await service.attendanceStatus(first.id, nextDrawAt)).toMatchObject({
+    drawId: firstDrawId,
+    checkedIn: true,
     open: false,
   })
   const nextDraw = remember(await service.drawIfDue(nextDrawAt))
   expect(nextDraw).not.toBeNull()
-  expect(await service.attendanceStatus(first.id, nextDrawAt)).toEqual({
+  expect(await service.attendanceStatus(first.id, nextDrawAt)).toMatchObject({
     drawId: nextDraw!.id,
     checkedIn: false,
     open: true,
@@ -206,4 +207,69 @@ it('persists validated preferences and reports authoritative check-in status per
       ),
     )
   expect(attendanceRows).toHaveLength(1)
+})
+
+it('accepts a Friday check-in until the next saved market cutoff across DST, including a skipped Monday', async () => {
+  const friday = new Date('2199-10-25T12:00:00Z')
+  const sunday = new Date('2199-10-27T18:00:00Z')
+  const cutoff = new Date('2199-10-28T11:20:00Z')
+  await service.setSchedule({
+    timezone: 'Europe/Dublin',
+    time: '11:30',
+    weekdays: [1, 2, 3, 4, 5],
+  })
+  await service.setPreferences({
+    ...originalPreferences,
+    bettingCloseMinutes: 10,
+  })
+  const draw = remember(await service.drawIfDue(friday))!
+  const { window } = await service.currentBets(first.id, friday)
+  expect(window.cutoffAt).toBe(cutoff.toISOString())
+  try {
+    await service.setPreferences({
+      ...originalPreferences,
+      bettingCloseMinutes: 60,
+    })
+    expect(await service.attendanceStatus(first.id, sunday)).toMatchObject({
+      drawId: draw.id,
+      placeName: draw.placeName,
+      localDate: '2199-10-25',
+      open: true,
+      closesAt: window.cutoffAt,
+    })
+    const key = crypto.randomUUID()
+    const award = await service.attend(
+      first.id,
+      { drawId: draw.id },
+      key,
+      new Date(+cutoff - 1),
+    )
+    expect(await service.attendanceStatus(first.id, cutoff)).toMatchObject({
+      checkedIn: true,
+      open: false,
+    })
+    await expect(
+      service.attend(
+        second.id,
+        { drawId: draw.id },
+        crypto.randomUUID(),
+        cutoff,
+      ),
+    ).rejects.toMatchObject({ code: 'ATTENDANCE_CLOSED' })
+    expect(
+      await service.attend(first.id, { drawId: draw.id }, key, cutoff),
+    ).toEqual(award)
+
+    await service.setDrawSkip(true, sunday)
+    expect(await service.attendanceStatus(second.id, cutoff)).toMatchObject({
+      drawId: draw.id,
+      open: true,
+      closesAt: '2199-10-29T10:30:00.000Z',
+    })
+    await service.setDrawSkip(false, sunday)
+  } finally {
+    await database.db
+      .delete(bettingMarkets)
+      .where(eq(bettingMarkets.localDate, window.localDate))
+  }
 })

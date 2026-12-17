@@ -4,7 +4,7 @@ import type { Participant, WalletResponse } from '@lunch/contracts'
 import { walletResponse } from '@lunch/contracts'
 import { useEffect, useState } from 'react'
 import {
-  combineInfluenceEntries,
+  recentLedgerRows,
   TokenEntryDescription,
   WalletBets,
 } from './token-history'
@@ -77,6 +77,7 @@ export function TeamActivity({
 
   const current = result?.participantId === targetId ? result : null
   const wallet = current?.wallet
+  const recentLedger = recentLedgerRows(wallet?.ledger ?? [])
   return (
     <details
       className="team-activity"
@@ -143,9 +144,8 @@ export function TeamActivity({
                         {wallet.ledger.length ? (
                           <>
                             <div id="team-token-ledger">
-                              {combineInfluenceEntries(wallet.ledger)
-                                .slice(0, showAll ? undefined : 5)
-                                .map((entry) => (
+                              {(showAll ? wallet.ledger : recentLedger).map(
+                                (entry) => (
                                   <div
                                     className="team-activity-entry"
                                     key={entry.id}
@@ -171,10 +171,10 @@ export function TeamActivity({
                                       {entry.delta} tokens
                                     </strong>
                                   </div>
-                                ))}
+                                ),
+                              )}
                             </div>
-                            {combineInfluenceEntries(wallet.ledger).length >
-                              5 && (
+                            {wallet.ledger.length > recentLedger.length && (
                               <button
                                 type="button"
                                 className="ledger-toggle"

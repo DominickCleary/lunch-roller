@@ -256,14 +256,87 @@ test('groups activity by spin date including earlier purchases', async ({
       influenceLocalDate: nextDate,
       createdAt: index < 2 ? `${date}T20:00:00Z` : `${nextDate}T08:00:00Z`,
     }))
+    const savedDraw = {
+      id: randomUUID(),
+      localDate: nextDate,
+      timezone: 'Europe/Dublin',
+      placeId: sushi,
+      placeName: 'Sushi',
+      drawnAt: `${nextDate}T11:30:00.000Z`,
+      snapshot: [
+        {
+          placeId: sushi,
+          name: 'Sushi',
+          probability: 0.25,
+          postDrawProbability: 0.125,
+        },
+        {
+          placeId: pizza,
+          name: 'Pizza',
+          probability: 0.75,
+          postDrawProbability: 0,
+          removedAfterDraw: true,
+        },
+      ],
+    }
+    const savedBet = { ...sample.bets[0]!, localDate: nextDate }
+    const savedBetAction = {
+      id: randomUUID(),
+      participantId: alex,
+      participantName: 'Alex',
+      createdAt: `${date}T10:00:00.000Z`,
+      action: 'placed' as const,
+      bet: savedBet,
+    }
+    const lostBetAction = {
+      ...savedBetAction,
+      id: randomUUID(),
+      createdAt: `${nextDate}T11:31:00.000Z`,
+      action: 'lost' as const,
+      bet: {
+        ...savedBet,
+        id: randomUUID(),
+        status: 'lost' as const,
+        payout: 0,
+        probability: 0.25,
+        updatedAt: `${nextDate}T11:31:00.000Z`,
+        settledAt: `${nextDate}T11:31:00.000Z`,
+      },
+    }
+    const attendanceReward = {
+      ...sample.entries[0]!,
+      id: randomUUID(),
+      kind: 'attendance',
+      delta: 10,
+      reason: null,
+      createdAt: `${nextDate}T11:35:00.000Z`,
+      attendanceLocalDate: nextDate,
+    }
     await route.fulfill({
       json: {
         ...sample,
         localDate: selected,
+        draws: selected === nextDate ? [savedDraw] : [],
+        betActions:
+          selected === nextDate ? [savedBetAction, lostBetAction] : [],
+        wheelEvents:
+          selected === nextDate
+            ? [
+                {
+                  id: randomUUID(),
+                  kind: 'odds-changed',
+                  drawLocalDate: nextDate,
+                  createdAt: `${nextDate}T09:00:00.000Z`,
+                  placeId: sushi,
+                  placeName: 'Sushi',
+                  description: 'Admin updated restaurant odds.',
+                },
+              ]
+            : [],
         entries:
           scope === 'draw'
             ? selected === nextDate
-              ? [...actions, morningPurchase]
+              ? [...actions, morningPurchase, attendanceReward]
               : []
             : [...actions, morningPurchase].filter((entry) =>
                 entry.createdAt.startsWith(selected),
@@ -294,19 +367,107 @@ test('groups activity by spin date including earlier purchases', async ({
   await expect(board.locator('.bet-board')).toContainText('Open')
   await expect(board.locator('.bet-board')).toContainText('3/1 · 25.0%')
   await expect(board.locator('.bet-board')).toContainText('48 tokens')
-  await expect(panel.locator('.activity-timeline li')).toHaveCount(5)
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Draw winner · Sushi',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Alex placed a bet',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Alex bet lost',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Attendance reward',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    `Attendance reward for draw date ${nextDate}`,
+  )
+  await expect(panel.locator('.activity-timeline li')).toHaveCount(10)
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    '25.0% chance before the draw · 12.5% afterward',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Removed after the draw · Pizza',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText('bet lost')
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Admin updated restaurant odds.',
+  )
   await expect(panel.locator('.activity-trend-chart')).toContainText('21 Oct')
   await expect(panel.locator('.activity-trend-chart')).toContainText('22 Oct')
   await panel.getByRole('button', { name: 'Today’s spin', exact: true }).click()
   await expect(panel.getByLabel('Spin date')).toHaveValue(date)
-  await expect(board).toContainText(`draw dated ${date}`)
+  await expect(board).toHaveCount(0)
   await expect(board.locator('.bet-board')).toHaveCount(0)
-  await expect(panel.locator('.activity-timeline li')).toHaveCount(0)
+  await expect(panel.locator('.activity-timeline li')).toHaveCount(1)
   await panel
     .getByRole('button', { name: `Next spin · ${nextDate}`, exact: true })
     .click()
   await expect(panel.getByLabel('Spin date')).toHaveValue(nextDate)
   await expect(board.locator('.bet-board')).toContainText('12 tokens')
+})
+
+test('calendar view includes day-only token corrections and earned rewards', async ({
+  page,
+}) => {
+  const correction = {
+    ...sample.entries[0]!,
+    id: randomUUID(),
+    kind: 'correction',
+    delta: 25,
+    reason: 'Balance adjustment',
+    placeId: null,
+    placeName: null,
+    createdAt: `${date}T10:15:00.000Z`,
+    influenceLocalDate: undefined,
+  }
+  await page.route('**/api/v1/activity?*', async (route) => {
+    const selected = new URL(route.request().url()).searchParams.get('date')
+    await route.fulfill({
+      json: {
+        ...sample,
+        localDate: selected,
+        entries: selected === date ? [correction, ...sample.entries] : [],
+        draws: [],
+        betActions: [],
+        bets: [],
+        positions: [],
+        healthBonuses: [],
+        wheelEvents: [
+          {
+            id: randomUUID(),
+            kind: 'place-updated',
+            drawLocalDate: '2026-10-22',
+            createdAt: `${date}T10:20:00.000Z`,
+            placeId: sushi,
+            placeName: 'Sushi',
+            description: 'Restaurant health level updated.',
+          },
+        ],
+      },
+    })
+  })
+  await page.goto('/')
+  await page.getByRole('tab', { name: 'Activity' }).click()
+  const panel = page.getByRole('tabpanel', { name: 'Activity' })
+  await panel.getByRole('button', { name: 'Calendar day' }).click()
+  await panel.getByRole('button', { name: 'Today', exact: true }).click()
+  await expect(panel.getByLabel('Calendar date')).toHaveValue(date)
+  await expect(
+    panel.getByRole('heading', { name: /Activity on/ }),
+  ).toBeVisible()
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Balance correction',
+  )
+  await expect(panel.locator('.activity-summary article').nth(0)).toContainText(
+    '+25',
+  )
+  await expect(panel.locator('.activity-summary article').nth(2)).toContainText(
+    '+5',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Restaurant health level updated.',
+  )
 })
 
 test('combines consecutive influence actions in the activity timeline', async ({
@@ -360,7 +521,7 @@ test('combines consecutive influence actions in the activity timeline', async ({
     },
   ]
   await page.route('**/api/v1/activity?*', (route) =>
-    route.fulfill({ json: { ...sample, entries: actions } }),
+    route.fulfill({ json: { ...sample, healthBonuses: [], entries: actions } }),
   )
   await page.goto('/')
   await page.getByRole('tab', { name: 'Activity' }).click()
@@ -373,9 +534,7 @@ test('combines consecutive influence actions in the activity timeline', async ({
   await panel.getByLabel('Person', { exact: true }).selectOption(alex)
   await expect(rows).toHaveCount(3)
   await expect(rows.last()).toContainText('−5')
-  await expect(panel.getByRole('status')).toContainText(
-    'Showing 5 of 6 actions',
-  )
+  await expect(panel.getByRole('status')).toContainText('Showing 5 of 6 events')
   await panel.getByRole('button', { name: 'Clear filters' }).click()
   await expect(rows).toHaveCount(4)
 })
@@ -448,7 +607,7 @@ test('labels historical boosts without inventing draw positions', async ({
   ).toBeVisible()
   await expect(
     panel.getByRole('region', { name: 'Draw influence positions' }),
-  ).not.toContainText('↑ 2')
+  ).toHaveCount(0)
   await expect(
     panel.getByText('Historical purchase · draw date not recorded', {
       exact: true,
@@ -553,7 +712,7 @@ test('pauses wheel purchases and bets after the roll and reopens after the confi
   ).not.toHaveAttribute('title', /Opens at/)
 })
 
-test('coalition cells show active anti-boosts and omit refunded positions', async ({
+test('position detail shows active anti-boosts and omits refunded positions', async ({
   page,
 }) => {
   await page.route('**/api/v1/activity?*', (route) =>
@@ -562,32 +721,21 @@ test('coalition cells show active anti-boosts and omit refunded positions', asyn
   await page.goto('/')
   await page.getByRole('tab', { name: 'Activity' }).click()
   const activity = page.getByRole('tabpanel', { name: 'Activity' })
-  const chart = activity.getByRole('group', {
-    name: 'Current boost and anti-boost tokens by restaurant',
+  const positions = activity.getByRole('region', {
+    name: 'Draw influence positions',
   })
+  await positions.getByText('Who holds these positions?').click()
+  const morganPosition = positions
+    .getByRole('row')
+    .filter({ hasText: 'Morgan' })
+    .filter({ hasText: 'Sushi' })
+  await expect(morganPosition.getByRole('cell').nth(3)).toHaveText('1')
   await expect(
-    chart
-      .locator('.restaurant-chart-row')
-      .filter({ hasText: 'Sushi' })
-      .locator('.restaurant-values'),
-  ).toHaveText('+10 / −5')
-  await expect(
-    chart
-      .locator('.restaurant-chart-row')
-      .filter({ hasText: 'Pizza' })
-      .locator('.restaurant-values'),
-  ).toHaveText('+5 / −0')
-  const coalition = activity.locator('.activity-coalition-panel')
-  await expect(
-    coalition.getByRole('cell', {
-      name: 'Morgan at Sushi: 0 boost tokens, 5 anti-boost tokens',
-    }),
-  ).toBeVisible()
-  await expect(
-    coalition.getByRole('cell', {
-      name: 'Alex at Pizza: no active position',
-    }),
-  ).toBeVisible()
+    positions
+      .getByRole('row')
+      .filter({ hasText: 'Alex' })
+      .filter({ hasText: 'Pizza' }),
+  ).toHaveCount(0)
 })
 
 test('activity totals and trend subtract boost and anti-boost refunds', async ({
@@ -614,7 +762,13 @@ test('activity totals and trend subtract boost and anti-boost refunds', async ({
   ]
   await page.route('**/api/v1/activity?*', (route) =>
     route.fulfill({
-      json: { ...sample, entries: [...sample.entries, ...refunds] },
+      json: {
+        ...sample,
+        entries:
+          new URL(route.request().url()).searchParams.get('scope') === 'day'
+            ? refunds
+            : [...sample.entries, ...refunds],
+      },
     }),
   )
   await page.goto('/')
@@ -622,17 +776,23 @@ test('activity totals and trend subtract boost and anti-boost refunds', async ({
   const panel = page.getByRole('tabpanel', { name: 'Activity' })
   const summary = panel.locator('.activity-summary')
   await expect(summary.locator('article').nth(0)).toContainText('10')
-  await expect(summary.locator('article').nth(1)).toContainText('0')
-  await expect(summary.locator('article').nth(2)).toContainText('3')
+  await expect(summary.locator('article').nth(1)).toContainText('20')
+  await expect(summary.locator('article').nth(2)).toContainText('−10')
   await expect(
     panel.getByRole('img', {
       name: 'Net boost and anti-boost tokens after refunds',
     }),
   ).toBeVisible()
   await expect(panel.locator('.activity-trend-chart')).toContainText('10')
+  // These refunds were for purchases on a previous day.
+  await panel.getByRole('button', { name: 'Calendar day' }).click()
+  await expect(panel.locator('.activity-trend-chart')).toContainText('-5')
+  await expect(
+    panel.getByRole('region', { name: 'Draw influence positions' }),
+  ).toHaveCount(0)
 })
 
-test('shows the schedule, charts, coalitions and bet board without changing identity', async ({
+test('shows the schedule, activity, positions and bet board without changing identity', async ({
   page,
   request,
 }) => {
@@ -737,13 +897,12 @@ test('shows the schedule, charts, coalitions and bet board without changing iden
   ).toBeVisible()
   await expect(panel.locator('.activity-summary')).toContainText('15')
   await expect(panel.locator('.activity-summary')).toContainText('5')
-  const healthBonus = panel.getByRole('region', {
-    name: 'Automatic health bonus',
-  })
-  await expect(healthBonus).toContainText('Pizza was a Treat place')
-  await expect(healthBonus).toContainText('×1.25')
-  await expect(healthBonus).toContainText('40.0% → 45.5%')
-  await expect(healthBonus).toContainText('No tokens spent.')
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Automatic health bonus · Treat winner Pizza',
+  )
+  await expect(panel.locator('.activity-timeline')).toContainText(
+    'Sushi 40.0% → 45.5% · no tokens spent',
+  )
   const positions = panel.getByRole('region', {
     name: 'Draw influence positions',
   })
@@ -762,11 +921,6 @@ test('shows the schedule, charts, coalitions and bet board without changing iden
   await expect(panel.locator('.bet-board-panel .bet-board')).toContainText(
     'Open',
   )
-  const coalition = panel.locator('.activity-coalition-panel')
-  await expect(coalition).toContainText('Alex')
-  await expect(coalition).toContainText('Sam')
-  await expect(coalition).toContainText('Morgan')
-  await expect(coalition).toContainText('Sushi')
   await panel.getByLabel('Person', { exact: true }).selectOption(morgan)
   await expect(panel.locator('.activity-timeline li')).toHaveCount(2)
   await panel.getByLabel('Restaurant', { exact: true }).selectOption(sushi)
@@ -846,9 +1000,7 @@ test('retries failures and rejects a delayed response for a previous date', asyn
   await panel.getByLabel('Spin date').fill('2026-10-20')
   await expect.poll(() => Boolean(release)).toBe(true)
   await panel.getByLabel('Spin date').fill('2026-10-19')
-  await expect(
-    panel.getByText('No bets are recorded for this draw date.'),
-  ).toBeVisible()
+  await expect(panel.locator('.bet-board-panel')).toHaveCount(0)
   release?.()
   await expect(panel.getByLabel('Spin date')).toHaveValue('2026-10-19')
   await expect(panel.locator('.bet-board-panel .bet-board')).toHaveCount(0)

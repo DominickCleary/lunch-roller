@@ -1,6 +1,7 @@
 import type { TodayResponse } from '@lunch/contracts'
 import { expect, type Page, test } from '@playwright/test'
 
+const savedColors = ['#d33455', '#2678af'] as const
 const epoch = Date.parse('2026-10-21T11:30:05.000Z')
 const winnerId = '00000000-0000-4000-8000-000000000071'
 const otherId = '00000000-0000-4000-8000-000000000072'
@@ -57,12 +58,14 @@ async function prepare(
             {
               placeId: winnerId,
               name: 'Border winner',
+              wheelColor: savedColors[0],
               probability: 0.5,
               logWeight: 0,
             },
             {
               placeId: otherId,
               name: 'Close runner-up',
+              wheelColor: savedColors[1],
               probability: 0.5,
               logWeight: 0,
             },
@@ -79,16 +82,26 @@ const angle = (page: Page) =>
   page
     .getByTestId('lunch-wheel')
     .evaluate((element) => Number.parseFloat(element.style.transform.slice(7)))
-const palette = ['#ba7868', '#cbb36f']
+function toRgb(color: string) {
+  const values = color.slice(1).match(/.{2}/g)!
+  return `rgb(${values.map((part) => Number.parseInt(part, 16)).join(', ')})`
+}
+
+function wheelGradientColors(gradient: string) {
+  return [...gradient.matchAll(/rgb\([^)]*\)/g)]
+    .map((match) => match[0])
+    .filter(
+      (color, index, stops) =>
+        color !== stops[index - 1] && color !== 'rgb(50, 56, 58)',
+    )
+}
+
 async function expectPointerColor(page: Page, rotation: number) {
   const sourceAngle = (((90 - (rotation % 360)) % 360) + 360) % 360
-  const expected = palette[sourceAngle < 180 ? 0 : 1]
-  const rgb = expected
-    .slice(1)
-    .match(/.{2}/g)!
-    .map((part) => Number.parseInt(part, 16))
-    .join(', ')
-  await expect(page.locator('.pointer')).toHaveCSS('color', `rgb(${rgb})`)
+  await expect(page.locator('.pointer')).toHaveCSS(
+    'color',
+    toRgb(savedColors[sourceAngle < 180 ? 0 : 1]),
+  )
 }
 
 test('shares the live phase across skewed clocks, late entry and reload, then replays the same near-border finish', async ({
@@ -240,6 +253,7 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
   ).json()
   const places = base.odds.slice(0, 3)
   expect(places).toHaveLength(3)
+  const customColors = ['#E65342', '#397EA8', '#8549BB']
   let probabilities = [0.5, 0.46, 0.04]
   await page.addInitScript(
     (id) => localStorage.setItem('lunch-roller.participant-id', id),
@@ -254,6 +268,7 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
         odds: places.map((place, index) => ({
           ...place,
           probability: probabilities[index],
+          wheelColor: customColors[index],
         })),
       },
     }),
@@ -264,6 +279,39 @@ test('keeps narrow slice names visible as their odds shrink on desktop and mobil
   const narrowLabel = labels.nth(2)
   await expect(narrowLabel).toBeVisible()
   await expect(narrowLabel).toHaveAttribute('title', places[2]!.name)
+  for (const [index, place] of places.entries()) {
+    await expect(labels.nth(index).locator('.wheel-label-name')).toHaveText(
+      place.name,
+    )
+  }
+
+  const chanceLabels = page
+    .getByTestId('lunch-wheel')
+    .locator('.wheel-label-chance')
+  await expect(chanceLabels.nth(0)).toBeVisible()
+  await expect(chanceLabels.nth(0)).toContainText('50')
+  await expect(chanceLabels.nth(2)).toBeHidden()
+
+  const wheel = page.getByTestId('lunch-wheel')
+  const accessibleWheel = await wheel.getAttribute('aria-description')
+  for (const place of places) {
+    expect(accessibleWheel).toContain(place.name)
+  }
+  expect(accessibleWheel).toMatch(/50(?:\.0)?%/)
+
+  const colors = wheelGradientColors(
+    await wheel.evaluate(
+      (element) => getComputedStyle(element).backgroundImage,
+    ),
+  )
+  expect(colors).toEqual(customColors.map(toRgb))
+  for (const [index, place] of places.entries()) {
+    const row = page.locator('.odds-row').filter({ hasText: place.name })
+    await expect(row.locator('.odds-color')).toHaveCSS(
+      'background-color',
+      toRgb(customColors[index]!),
+    )
+  }
 
   probabilities = [0.949999, 0.05, 0.000001]
   await page.reload()

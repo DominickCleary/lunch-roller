@@ -3,7 +3,7 @@
 import type { Draw } from '@lunch/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { animationPlan, spinIsLive, spinRotation } from '../lib/wheel-animation'
-import { wheelSliceColor } from '../lib/wheel-colors'
+import { resolveWheelColors, wheelSliceColor } from '../lib/wheel-colors'
 
 type Mode = 'result' | 'upcoming' | undefined
 type Kind = 'live' | 'replay' | null
@@ -13,14 +13,12 @@ export function useWheelAnimation({
   displayKey,
   getServerNow,
   revealPending,
-  colors,
 }: {
   result: Draw | null | undefined
   mode: Mode
   displayKey: string
   getServerNow: () => number
   revealPending: boolean
-  colors: readonly string[]
 }) {
   const wheelRef = useRef<HTMLDivElement>(null)
   const frameRef = useRef<number | null>(null)
@@ -36,9 +34,7 @@ export function useWheelAnimation({
     undefined,
   )
   const [rotation, setRotation] = useState(0)
-  const [pointerColor, setPointerColor] = useState<string>(
-    colors[0] ?? '#d9ddd1',
-  )
+  const [pointerColor, setPointerColor] = useState('#d9ddd1')
   const [snapshot, setSnapshot] = useState<Draw['snapshot'] | null>(null)
   const stop = useCallback(() => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
@@ -53,17 +49,19 @@ export function useWheelAnimation({
     (draw: Draw, nextKind: Exclude<Kind, null>) => {
       stop()
       const plan = animationPlan(draw)
+      const colors = resolveWheelColors(draw.snapshot)
       const reduced = matchMedia('(prefers-reduced-motion: reduce)')
       const startTime =
         nextKind === 'live' ? Date.parse(plan.startsAt) : performance.now()
       const now = nextKind === 'live' ? getServerNow : () => performance.now()
       const run = { id: draw.id, kind: nextKind }
+      const initialAngle = spinRotation(plan, now() - startTime)
       runRef.current = run
       setPresentedId(draw.id)
       setKind(nextKind)
       setSnapshot(draw.snapshot)
-      setRotation(0)
-      setPointerColor(wheelSliceColor(draw.snapshot, 0, colors))
+      setRotation(initialAngle)
+      setPointerColor(wheelSliceColor(draw.snapshot, initialAngle, colors))
       const finish = () => {
         if (runRef.current !== run) return
         stop()
@@ -102,14 +100,14 @@ export function useWheelAnimation({
         reduced.addEventListener('change', onReduced)
         listenerRef.current = () =>
           reduced.removeEventListener('change', onReduced)
-        frameRef.current = requestAnimationFrame(paint)
+        paint()
         timerRef.current = window.setTimeout(
           finish,
           Math.max(0, plan.durationMs - (now() - startTime)) + 100,
         )
       }
     },
-    [colors, getServerNow, stop],
+    [getServerNow, stop],
   )
 
   useEffect(() => {
@@ -134,13 +132,11 @@ export function useWheelAnimation({
         setSnapshot(null)
         setRotation(mode === 'result' && plan ? plan.rotation : 0)
         if (result && mode === 'result')
-          setPointerColor(
-            wheelSliceColor(result.snapshot, plan?.rotation ?? 0, colors),
-          )
+          setPointerColor(wheelSliceColor(result.snapshot, plan?.rotation ?? 0))
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [result, mode, displayKey, getServerNow, start, stop, colors])
+  }, [result, mode, displayKey, getServerNow, start, stop])
 
   useEffect(() => stop, [stop])
   const joining = revealPending && presentedId !== result?.id
@@ -171,7 +167,7 @@ export function useWheelAnimation({
           : 0
       setRotation(angle)
       if (current.result && current.mode === 'result')
-        setPointerColor(wheelSliceColor(current.result.snapshot, angle, colors))
+        setPointerColor(wheelSliceColor(current.result.snapshot, angle))
       if (wheelRef.current)
         wheelRef.current.style.transform = `rotate(${angle}deg)`
     },

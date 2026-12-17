@@ -180,8 +180,13 @@ test('admin-configured bet limits support multiple independent bets and preserve
   await page.reload()
   const card = page.getByRole('region', { name: 'Bet on lunch' })
   await expect(card).toBeVisible()
+  await expect(
+    card.getByLabel('Lunch place').locator(`option[value="${firstPlaceId}"]`),
+  ).toHaveText(/· .*%$/)
   await card.getByLabel('Lunch place').selectOption(firstPlaceId)
-  await card.getByLabel('Stake').fill('10')
+  const quickStake = card.getByRole('group', { name: 'Quick stake' })
+  await quickStake.getByRole('button', { name: '10' }).click()
+  await expect(card.getByLabel('Stake')).toHaveValue('10')
   let lostCreateResponses = 0
   await page.route('**/api/v1/bets/current', async (route) => {
     if (route.request().method() === 'PUT' && lostCreateResponses === 0) {
@@ -198,6 +203,17 @@ test('admin-configured bet limits support multiple independent bets and preserve
   await expect(card.locator('.bet-message[role="status"]')).toContainText(
     'Your bet is saved.',
   )
+  await page
+    .getByRole('navigation', { name: 'Member shortcuts' })
+    .getByRole('link', { name: 'Token history' })
+    .click()
+  await expect(page.locator('.wallet-summary')).toBeInViewport()
+  await expect(page.locator('.wallet-summary')).toContainText('190 tokens')
+  await expect(page.locator('.wallet-summary')).toContainText('10 tokens')
+  await page
+    .getByRole('navigation', { name: 'Member shortcuts' })
+    .getByRole('link', { name: 'Bets' })
+    .click()
   await page.unroute('**/api/v1/bets/current')
   expect(
     (

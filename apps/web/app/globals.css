@@ -286,19 +286,36 @@ button.quiet-link {
 }
 .wheel-label {
   position: absolute;
-  left: 32%;
-  top: calc(50% - 0.575em);
-  width: 36%;
-  color: #171b1d;
+  left: 50%;
+  top: 50%;
+  width: 35%;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.3cqw;
   text-align: center;
-  font-size: clamp(13px, 4cqw, 34px);
-  line-height: 1.15;
-  font-weight: 800;
-  text-shadow: 0 1px 0 #ffffff35;
+  font-size: clamp(13px, 3.65cqw, 30px);
+  line-height: 1.1;
+  font-weight: 750;
   white-space: nowrap;
+  transform-origin: center;
+}
+.wheel-label-name {
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  transform-origin: center;
+}
+.wheel-label-chance {
+  font-size: clamp(10px, 1.85cqw, 16px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.035em;
+}
+@container (max-width: 320px) {
+  .wheel-label-chance-compact {
+    display: none;
+  }
 }
 .wheel-hub {
   position: absolute;
@@ -356,15 +373,6 @@ button.quiet-link {
   opacity: 0.55;
   cursor: wait;
 }
-.wheel-status {
-  width: 100%;
-  padding: 0 6px;
-}
-.wheel-status > div {
-  margin-top: 3px;
-  color: var(--text-muted);
-  font-size: 10px;
-}
 .refresh-error {
   margin: 6px 0;
   color: var(--danger);
@@ -399,15 +407,17 @@ button.quiet-link {
   padding: 13px 0 15px;
   border-bottom: 1px solid var(--line);
 }
-.betting-mark {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  color: var(--accent);
-  font-size: 15px;
+.bet-market-state {
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+}
+.bet-market-state.is-open {
+  background: color-mix(in srgb, var(--success) 12%, var(--surface));
+  color: var(--success);
 }
 .bet-form {
   display: grid;
@@ -444,10 +454,52 @@ button.quiet-link {
   color: var(--text-muted);
   font-size: 10px;
 }
-.bet-balance-help {
+.bet-stake-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: -5px 0 0;
+  padding: 0;
+  border: 0;
+}
+.bet-stake-presets legend {
+  float: left;
+  margin-right: 8px;
+  padding: 0;
   color: var(--text-muted);
-  font-size: 9px;
+  font-size: 10px;
+  font-weight: 650;
+}
+.bet-stake-preset {
+  min-width: 35px;
+  min-height: 31px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.bet-stake-preset[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--text-strong);
+}
+.bet-stake-preset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bet-stake-preset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.bet-balance-help {
+  margin: -3px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
   line-height: 1.4;
 }
 .bet-estimate {
@@ -497,40 +549,36 @@ button.quiet-link {
 .bet-error {
   color: var(--danger);
 }
-.current-bet-note {
-  color: var(--text-secondary);
-}
-.bet-history {
-  margin-top: 12px;
-}
-.bet-history h3 {
-  margin: 0 0 5px;
-  color: var(--text-secondary);
-  font-size: 10px;
-}
-.bet-history-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
-  color: var(--text-secondary);
-  font-size: 10px;
-}
-.bet-history-row > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.bet-history-row small {
-  display: block;
-  margin-top: 2px;
+.bet-estimate-note {
+  margin: 8px 0 0;
   color: var(--text-muted);
-  font-size: 9px;
-  text-transform: capitalize;
+  font-size: 10px;
+  line-height: 1.5;
 }
-.bet-history-row b {
-  color: var(--success);
-  white-space: nowrap;
+.wallet-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-soft);
+}
+.wallet-summary > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.wallet-summary dt {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.wallet-summary dd {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .section-heading {
@@ -1385,11 +1433,7 @@ button:disabled {
     border-width: 7px;
   }
   .wheel-label {
-    left: 32%;
-    top: calc(50% - 0.575em);
-    width: 36%;
-    font-size: clamp(12px, 4cqw, 18px);
-    transform-origin: center;
+    font-size: clamp(11px, 3.65cqw, 18px);
   }
   .wheel-footer {
     min-height: 39px;
@@ -1400,8 +1444,10 @@ button:disabled {
   .wheel-footer strong {
     font-size: 13px;
   }
-  .wheel-status {
-    padding: 0 2px;
+  #betting-controls,
+  #member-controls,
+  #token-activity {
+    scroll-margin-top: calc(28dvh + 56px);
   }
   .play-grid {
     order: 2;

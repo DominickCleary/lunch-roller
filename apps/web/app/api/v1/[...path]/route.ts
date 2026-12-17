@@ -222,6 +222,7 @@ function loginLimited() {
 }
 
 async function dispatch(request: NextRequest, context: Context) {
+  const receivedAt = new Date()
   const { path } = await context.params
   const route = `/${path.join('/')}`
   const method = request.method.toUpperCase()
@@ -325,8 +326,10 @@ async function dispatch(request: NextRequest, context: Context) {
       const input = parse(participantSelection, await body(request))
       return response(await game.selectParticipant(input.participantId))
     }
-    if (route === '/today' && method === 'GET')
-      return response(await game.today())
+    if (route === '/today' && method === 'GET') {
+      const today = await game.today(receivedAt)
+      return response({ ...today, serverSentAt: new Date().toISOString() })
+    }
     if (route === '/transfers' && method === 'POST')
       return response(
         transferResponse.parse(

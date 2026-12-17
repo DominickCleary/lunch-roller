@@ -375,6 +375,25 @@ it('keeps Friday actions for Monday together across midnight, weekend DST, refun
     yourReductions: 0,
   })
   const target = await read(monday, 'draw')
+  expect(
+    target.betActions
+      ?.filter((action) => action.participantId === person.id)
+      .map((action) => [action.action, action.bet.stake]),
+  ).toEqual([
+    ['placed', 12],
+    ['cancelled', 12],
+    ['updated', 15],
+  ])
+  const sunday = await read('2026-10-25', 'day')
+  expect(
+    sunday.betActions?.filter((action) => action.participantId === person.id),
+  ).toMatchObject([
+    {
+      action: 'updated',
+      createdAt: sundayAt.toISOString(),
+      bet: { stake: 15, localDate: monday },
+    },
+  ])
   const entries = target.entries.filter(
     (entry) => entry.participantId === person.id,
   )

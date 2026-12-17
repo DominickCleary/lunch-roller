@@ -4,6 +4,7 @@ import type { BettingWindow } from '@lunch/contracts'
 import { useEffect, useState } from 'react'
 import { countdownState, formatCountdown } from '../lib/countdown'
 import { calendarDateLabel } from '../lib/date-label'
+import { CopyWinner } from './copy-winner'
 
 type Props = {
   localDate: string
@@ -43,7 +44,7 @@ export function CountdownBanner({
     window,
     fallbackCutoffMinutes,
   })
-  const showingSpin = state.bettingClosed
+  const showingSpin = spinning || state.bettingClosed
   const label = showingSpin
     ? spinning
       ? 'THE WHEEL IS SPINNING'
@@ -85,6 +86,7 @@ export function CountdownBanner({
             </span>
             <strong>{winner.placeName}</strong>
           </div>
+          <CopyWinner key={winner.localDate} winner={winner} />
         </div>
       )}
       <div className="countdown-banner-heading">
@@ -107,6 +109,11 @@ export function CountdownBanner({
           {value}
         </strong>
       </div>
+      <nav className="member-shortcuts" aria-label="Member shortcuts">
+        <a href="#betting-controls">Bets</a>
+        <a href="#member-controls">Check-in</a>
+        <a href="#token-activity">Token history</a>
+      </nav>
     </section>
   )
 }

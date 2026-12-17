@@ -94,6 +94,7 @@ export const places = pgTable(
     name: text().notNull(),
     active: boolean().default(true).notNull(),
     logWeight: doublePrecision('log_weight').default(0).notNull(),
+    wheelColor: text('wheel_color'),
     healthLevel: text('health_level', {
       enum: ['treat', 'balanced', 'healthy'],
     })
@@ -111,6 +112,7 @@ export const places = pgTable(
       'place_health_level',
       sql`${t.healthLevel} in ('treat','balanced','healthy')`,
     ),
+    check('place_wheel_color', sql`${t.wheelColor} ~ '^#[0-9A-Fa-f]{6}$'`),
     check(
       'place_weight_finite',
       sql`${t.logWeight} > '-Infinity'::float8 and ${t.logWeight} < 'Infinity'::float8`,
@@ -267,6 +269,9 @@ export type DrawSnapshot = {
   logWeight: number
   probability: number
   healthLevel?: HealthLevel
+  wheelColor?: string | null
+  postDrawProbability?: number
+  removedAfterDraw?: boolean
 }[]
 export const draws = pgTable(
   'draws',
@@ -281,6 +286,7 @@ export const draws = pgTable(
     snapshot: jsonb().$type<DrawSnapshot>().notNull(),
     healthBonus: jsonb('health_bonus').$type<HealthBonus>(),
     spinDurationMs: integer('spin_duration_ms'),
+    spinStartsAt: timestamp('spin_starts_at', { withTimezone: true }),
     sample: doublePrecision().notNull(),
     drawnAt: timestamp('drawn_at', { withTimezone: true })
       .defaultNow()
@@ -308,6 +314,38 @@ export const attendance = pgTable(
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex('attendance_once').on(t.participantId, t.drawId)],
+)
+
+/** Management actions snapshot their description and target spin alongside the mutation. */
+export const wheelEvents = pgTable(
+  'wheel_events',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    kind: text({
+      enum: [
+        'place-added',
+        'place-updated',
+        'odds-changed',
+        'spin-skipped',
+        'skip-cancelled',
+        'schedule-changed',
+        'rules-changed',
+      ],
+    }).notNull(),
+    drawLocalDate: date('draw_local_date').notNull(),
+    placeId: uuid('place_id'),
+    placeName: text('place_name'),
+    description: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check(
+      'wheel_event_kind',
+      sql`${t.kind} in ('place-added','place-updated','odds-changed','spin-skipped','skip-cancelled','schedule-changed','rules-changed')`,
+    ),
+    index('wheel_event_draw_date').on(t.drawLocalDate, t.createdAt),
+    index('wheel_event_created').on(t.createdAt),
+  ],
 )
 
 export const bettingMarkets = pgTable(

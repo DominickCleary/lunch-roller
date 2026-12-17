@@ -101,7 +101,8 @@ it('serializes a due draw, snapshots odds, decays once, and makes outbox rows at
     time: '11:30',
     weekdays: [1, 2, 3, 4, 5, 6, 7],
   })
-  const now = new Date('2099-03-02T12:00:00.000Z')
+  const now = new Date('2099-03-02T11:30:00.083Z')
+  await service.savePlace({ wheelColor: '#2255cc' }, place.id)
   const before = (await service.listPlaces()).find(
     (entry) => entry.id === place.id,
   )!
@@ -112,11 +113,22 @@ it('serializes a due draw, snapshots odds, decays once, and makes outbox rows at
   )
   expect(results.every((result) => result?.id === results[0]?.id)).toBe(true)
   const draw = results[0]!
-  expect(draw.snapshot.some((entry) => entry.placeId === place.id)).toBe(true)
-  expect(draw.animation).toMatchObject({ version: 1 })
+  expect(
+    draw.snapshot.find((entry) => entry.placeId === place.id)?.wheelColor,
+  ).toBe('#2255cc')
+  await service.savePlace({ wheelColor: null }, place.id)
+  const updated = await service.today(now)
+  expect(
+    updated.odds.find((entry) => entry.placeId === place.id)?.wheelColor,
+  ).toBeNull()
+  expect(
+    updated.result?.snapshot.find((entry) => entry.placeId === place.id)
+      ?.wheelColor,
+  ).toBe('#2255cc')
+  expect(draw.animation).toMatchObject({ version: 2 })
   expect(draw.animation!.durationMs).toBeGreaterThanOrEqual(18000)
   expect(draw.animation!.durationMs).toBeLessThanOrEqual(21000)
-  expect(Date.parse(draw.animation!.startsAt)).toBe(now.getTime() + 3000)
+  expect(draw.animation!.startsAt).toBe('2099-03-02T11:30:00.000Z')
   const point = (90 - draw.animation!.rotation + 360) % 360
   const selectedIndex = draw.snapshot.findIndex(
     (entry) => entry.placeId === draw.placeId,
@@ -229,7 +241,7 @@ it('rolls back draw, decay, and outbox writes when outbox persistence fails', as
   }
 })
 
-it('uses the draw timezone for attendance and preserves exact idempotent responses', async () => {
+it('uses the next betting schedule for attendance and preserves exact idempotent responses', async () => {
   await service.setSchedule({
     timezone: 'Europe/Dublin',
     time: '00:00',
@@ -240,7 +252,7 @@ it('uses the draw timezone for attendance and preserves exact idempotent respons
   expect(draw).not.toBeNull()
   await service.setSchedule({
     timezone: 'Pacific/Auckland',
-    time: '00:00',
+    time: '15:00',
     weekdays: [1, 2, 3, 4, 5, 6, 7],
   })
   const key = crypto.randomUUID()
@@ -248,7 +260,7 @@ it('uses the draw timezone for attendance and preserves exact idempotent respons
     person.id,
     { drawId: draw!.id },
     key,
-    new Date('2099-03-04T23:30:00.000Z'),
+    new Date('2099-03-05T00:01:00.000Z'),
   )
   await service.correctTokens(
     { participantId: person.id, delta: 3, reason: 'test adjustment' },
@@ -259,7 +271,7 @@ it('uses the draw timezone for attendance and preserves exact idempotent respons
       person.id,
       { drawId: draw!.id },
       key,
-      new Date('2099-03-04T23:30:00.000Z'),
+      new Date('2099-03-05T00:01:00.000Z'),
     ),
   ).toEqual(first)
   expect((await service.wallet(person.id)).balance).toBe(first.balance + 3)
@@ -271,7 +283,7 @@ it('uses the draw timezone for attendance and preserves exact idempotent respons
       person.id,
       { drawId: draw!.id },
       crypto.randomUUID(),
-      new Date('2099-03-05T00:01:00.000Z'),
+      new Date('2099-03-05T02:00:00.000Z'),
     ),
   ).rejects.toMatchObject({ code: 'ATTENDANCE_CLOSED' })
 })

@@ -210,6 +210,15 @@ export function scheduledInstant(
   throw new Error('Scheduled local date does not exist in this timezone')
 }
 
+/** The opening motion repeats on this period while the browser awaits the draw. */
+export const wheelOpeningTurnMs = 600
+
+export function wheelSpinStart(scheduledAt: Date, drawnAt: Date): Date {
+  // After a late worker recovery, join the current turn instead of replaying the outage.
+  const elapsed = Math.max(0, drawnAt.getTime() - scheduledAt.getTime())
+  return new Date(drawnAt.getTime() - (elapsed % wheelOpeningTurnMs))
+}
+
 /** Subtract real elapsed minutes from the scheduled instant, then show its local clock. */
 export function bettingCutoff(
   localDate: string,

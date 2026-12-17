@@ -1,7 +1,9 @@
 'use client'
 
 import type { HealthLevel, Place } from '@lunch/contracts'
+import { useState } from 'react'
 import { HealthSelect } from './health-label'
+import './place-controls.css'
 
 export function PlaceNameControl({
   place,
@@ -50,14 +52,20 @@ export function PlaceNameControl({
 export function PlaceActionControls({
   place,
   busy,
+  automaticColor,
   onRename,
   onUpdate,
 }: {
   place: Place
   busy: boolean
+  automaticColor?: string
   onRename: () => void
   onUpdate: (
-    body: { healthLevel?: HealthLevel; active?: boolean },
+    body: {
+      healthLevel?: HealthLevel
+      active?: boolean
+      wheelColor?: string | null
+    },
     notice: string,
   ) => Promise<void>
 }) {
@@ -70,6 +78,20 @@ export function PlaceActionControls({
         onChange={(healthLevel) => {
           void onUpdate({ healthLevel }, 'Health level updated.')
         }}
+      />
+      <PlaceColourControl
+        key={`${place.id}:${place.wheelColor ?? 'auto'}`}
+        place={place}
+        automaticColor={automaticColor}
+        busy={busy}
+        onSave={(wheelColor) =>
+          onUpdate(
+            { wheelColor },
+            wheelColor
+              ? 'Wheel colour saved.'
+              : 'Automatic wheel colour restored.',
+          )
+        }
       />
       <button type="button" disabled={busy} onClick={onRename}>
         Rename
@@ -86,6 +108,51 @@ export function PlaceActionControls({
       >
         {place.active ? 'Archive' : 'Restore'}
       </button>
+    </div>
+  )
+}
+
+function PlaceColourControl({
+  place,
+  automaticColor,
+  busy,
+  onSave,
+}: {
+  place: Place
+  automaticColor?: string
+  busy: boolean
+  onSave: (value: string | null) => Promise<void>
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const value = draft ?? place.wheelColor ?? automaticColor ?? '#d6a53c'
+  return (
+    <div className="place-colour-control">
+      <label>
+        <input
+          type="color"
+          aria-label={`Wheel colour for ${place.name}`}
+          disabled={busy}
+          value={value}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+        />
+        <span>
+          Wheel colour <small>{draft ?? place.wheelColor ?? 'Automatic'}</small>
+        </span>
+      </label>
+      {draft && draft.toLowerCase() !== place.wheelColor?.toLowerCase() && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void onSave(draft)}
+        >
+          Save colour
+        </button>
+      )}
+      {place.wheelColor && (
+        <button type="button" disabled={busy} onClick={() => void onSave(null)}>
+          Use automatic
+        </button>
+      )}
     </div>
   )
 }
