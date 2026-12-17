@@ -224,9 +224,10 @@ export function RulesHelp({
                 <div className="lunch-rule-article">
                   <h4>Article VI · Declaration of compliance</h4>
                   <p>
-                    You must check in after eating and before midnight on the
-                    day of the draw. The check-in deadline does not extend your
-                    lunch window.
+                    Check in after eating. You can record that lunch until
+                    betting and influence close for the next scheduled spin,
+                    including across weekends. The meal itself still follows the
+                    lunch hours above.
                   </p>
                 </div>
                 <div className="lunch-rule-article">
@@ -249,8 +250,9 @@ export function RulesHelp({
                       <strong>
                         +{amount(economy.attendanceReward)} tokens
                       </strong>
-                      , once per person after a qualifying lunch. Check in after
-                      today’s draw and before midnight in the draw’s timezone.
+                      , once per person after a qualifying lunch. Claim the
+                      reward for the latest winner before betting closes for the
+                      next spin.
                     </dd>
                   </div>
                   <div>

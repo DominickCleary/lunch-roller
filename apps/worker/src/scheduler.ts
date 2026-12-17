@@ -43,8 +43,7 @@ function statusCode(error: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined
 }
 
-/** Run one bounded, sequential scheduling tick. The push batch is concurrent and capped at 10. */
-export async function runTick(options: {
+type WorkerOptions = {
   game: WorkerGameOperations
   checkDatabase: () => Promise<void>
   pushConfigured: boolean
@@ -54,31 +53,51 @@ export async function runTick(options: {
     timeoutMs: number,
   ) => Promise<unknown>
   log: Log
-  now?: Date
-}): Promise<boolean> {
-  const now = options.now ?? new Date()
-  try {
-    await options.checkDatabase()
-  } catch {
-    // Do not expose connection credentials or details in worker logs.
-    return false
+}
+
+export const tickIntervalMs = 30_000
+
+export function nextTickAt(now: number) {
+  return now - (now % tickIntervalMs) + tickIntervalMs
+}
+
+/** A slow push provider must never hold up the next scheduled draw. */
+export function createWorker(options: WorkerOptions) {
+  let delivery: Promise<void> | undefined
+  return {
+    async tick(now?: Date) {
+      try {
+        await options.checkDatabase()
+      } catch {
+        return false
+      }
+      try {
+        // With a live clock the game checks its due time after taking the settings lock.
+        await options.game.drawIfDue(now)
+      } catch {
+        options.log('draw_attempt_failed')
+      }
+      if (options.pushConfigured && !delivery)
+        delivery = deliverNotifications(options, now ?? new Date()).finally(
+          () => {
+            delivery = undefined
+          },
+        )
+      return true
+    },
+    async drain() {
+      await delivery
+    },
   }
+}
 
-  try {
-    // Let the shared transaction resolve its live clock after acquiring the game lock.
-    await options.game.drawIfDue(options.now)
-  } catch {
-    options.log('draw_attempt_failed')
-  }
-
-  if (!options.pushConfigured) return true
-
+async function deliverNotifications(options: WorkerOptions, now: Date) {
   let jobs: NotificationJob[]
   try {
     jobs = await options.game.claimNotifications(now, 10)
   } catch {
     options.log('notification_claim_failed')
-    return true
+    return
   }
 
   await Promise.all(
@@ -113,6 +132,4 @@ export async function runTick(options: {
       }
     }),
   )
-
-  return true
 }

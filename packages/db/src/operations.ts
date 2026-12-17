@@ -43,6 +43,7 @@ import type {
 } from '@lunch/contracts'
 import {
   cancelBetRequest,
+  betView as betViewSchema,
   changeInfluenceRequest,
   createSuggestionRequest,
   dailyActivityQuery,
@@ -59,6 +60,7 @@ import {
   suggestionVoteRequest,
   tokenBalanceSetRequest,
   transferRequest,
+  wheelColor,
 } from '@lunch/contracts'
 import {
   bettingCutoff,
@@ -74,6 +76,7 @@ import {
   selectPlace,
   wheelDisplay,
   wheelLandingRotation,
+  wheelSpinStart,
 } from '@lunch/domain'
 import {
   and,
@@ -103,6 +106,7 @@ import {
   suggestions,
   suggestionVotes,
   tokenLedger,
+  wheelEvents,
 } from './schema'
 
 type Database = ReturnType<typeof createDatabase>
@@ -254,14 +258,16 @@ function drawView(row: DrawRow): DrawResponse {
     snapshot: row.snapshot,
     healthBonus: row.healthBonus,
     animation: {
-      version: 1,
+      version: row.spinStartsAt ? 2 : 1,
       rotation: wheelLandingRotation(row.snapshot, row.placeId, row.sample),
       turns:
         row.spinDurationMs === null
           ? 9 + (seed % 4)
           : Math.max(3, Math.round(row.spinDurationMs / 2000)) + (seed % 2),
       durationMs: row.spinDurationMs ?? 18000 + (seed % 4) * 1000,
-      startsAt: new Date(row.drawnAt.getTime() + 3000).toISOString(),
+      startsAt: (
+        row.spinStartsAt ?? new Date(row.drawnAt.getTime() + 3000)
+      ).toISOString(),
     },
   }
 }
@@ -291,6 +297,9 @@ function tokenActivityView(row: {
   placeName: string | null
   betId: string | null
   betLocalDate: string | null
+  attendanceLocalDate?: string | null
+  attendancePlaceId?: string | null
+  attendancePlaceName?: string | null
   influenceLocalDate?: string | null
   inferredDrawLocalDate?: string
   transferId?: string | null
@@ -306,6 +315,15 @@ function tokenActivityView(row: {
     placeName: row.placeName,
     betId: row.betId,
     betLocalDate: row.betLocalDate,
+    ...(row.attendanceLocalDate
+      ? { attendanceLocalDate: row.attendanceLocalDate }
+      : {}),
+    ...(row.attendancePlaceId
+      ? { attendancePlaceId: row.attendancePlaceId }
+      : {}),
+    ...(row.attendancePlaceName
+      ? { attendancePlaceName: row.attendancePlaceName }
+      : {}),
     transferId: row.transferId ?? null,
     counterpartyId: row.counterpartyId ?? null,
     ...(row.influenceLocalDate
@@ -315,6 +333,26 @@ function tokenActivityView(row: {
       ? { inferredDrawLocalDate: row.inferredDrawLocalDate }
       : {}),
   }
+}
+
+async function outstandingInfluenceTokens(tx: Tx, participantId?: string) {
+  return tx
+    .select({
+      participantId: influenceLots.participantId,
+      tokens: sql<number>`sum(${influenceLots.tokenCost})::float8`,
+    })
+    .from(influenceLots)
+    .innerJoin(bettingMarkets, eq(influenceLots.marketId, bettingMarkets.id))
+    .where(
+      and(
+        isNull(influenceLots.withdrawnAt),
+        eq(bettingMarkets.status, 'open'),
+        participantId
+          ? eq(influenceLots.participantId, participantId)
+          : undefined,
+      ),
+    )
+    .groupBy(influenceLots.participantId)
 }
 
 async function walletBets(tx: Tx, participantId: string): Promise<BetView[]> {
@@ -340,6 +378,7 @@ async function tokenLedgerActivity(
     predicates.push(
       // Include unlinked wheel purchases and transfers for read-only attribution below.
       sql`(coalesce(influence_market.local_date, ${bettingMarkets.localDate}) = ${drawDate}::date
+        or attendance_draw.local_date = ${drawDate}::date
         or (${tokenLedger.influenceMarketId} is null
           and ${tokenLedger.betId} is null
           and ${tokenLedger.kind} in (
@@ -365,12 +404,24 @@ async function tokenLedgerActivity(
       placeName: places.name,
       betId: tokenLedger.betId,
       betLocalDate: bettingMarkets.localDate,
+      releasedBetStatus: sql<'cancelled' | 'refunded' | null>`case
+        when ${tokenLedger.kind} = 'bet-release' and ${tokenLedger.idempotencyKey} like 'bet-cancel:%' then 'cancelled'
+        when ${tokenLedger.kind} = 'bet-release' and (${tokenLedger.idempotencyKey} like 'bet-refund:%' or ${tokenLedger.idempotencyKey} like 'bet-disabled:%') then 'refunded'
+        end`,
+      attendanceLocalDate: sql<string | null>`attendance_draw.local_date`,
+      attendancePlaceId: sql<string | null>`attendance_draw.place_id`,
+      attendancePlaceName: sql<string | null>`attendance_draw.place_name`,
       influenceLocalDate: sql<string | null>`influence_market.local_date`,
       participantId: tokenLedger.participantId,
       participantName: participants.name,
     })
     .from(tokenLedger)
     .leftJoin(places, eq(tokenLedger.placeId, places.id))
+    .leftJoin(attendance, eq(tokenLedger.attendanceId, attendance.id))
+    .leftJoin(
+      sql`draws as attendance_draw`,
+      sql`attendance_draw.id = ${attendance.drawId}`,
+    )
     .leftJoin(bets, eq(tokenLedger.betId, bets.id))
     .leftJoin(bettingMarkets, eq(bets.marketId, bettingMarkets.id))
     .leftJoin(
@@ -428,7 +479,8 @@ async function tokenLedgerActivity(
   return drawDate
     ? attributed.filter(
         (row) =>
-          (row.influenceLocalDate ??
+          (row.attendanceLocalDate ??
+            row.influenceLocalDate ??
             row.betLocalDate ??
             row.inferredDrawLocalDate) === drawDate,
       )
@@ -461,6 +513,67 @@ async function requireWheelPeriod(tx: Tx, now: Date) {
     fail(409, 'WHEEL_ACTIVITY_PAUSED', `Wheel activity reopens at ${opensAt}.`)
 }
 
+type MarketSchedule = Pick<
+  typeof bettingMarkets.$inferSelect,
+  'localDate' | 'scheduledTime' | 'timezone' | 'cutoffMinutes'
+>
+
+function marketCutoff(row: MarketSchedule) {
+  return new Date(
+    scheduledInstant(row.localDate, row.scheduledTime, row.timezone).getTime() -
+      row.cutoffMinutes * 60_000,
+  )
+}
+
+async function attendanceWindow(tx: Tx, now: Date) {
+  const [last] = await tx
+    .select({
+      drawId: draws.id,
+      localDate: draws.localDate,
+      placeName: draws.placeName,
+      drawnAt: draws.drawnAt,
+    })
+    .from(draws)
+    .where(lte(draws.drawnAt, now))
+    .orderBy(desc(draws.drawnAt), desc(draws.id))
+    .limit(1)
+  if (!last) return null
+  const [row] = await tx.select().from(settings).where(eq(settings.id, 1))
+  if (!row) fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
+  const schedule = getScheduleFromRow(row)
+  // Anchor to the winning draw. An undrawn, expired market cannot reopen an older check-in.
+  const localDate = nextBettingDate(
+    last.drawnAt,
+    schedule,
+    last.localDate === localClock(last.drawnAt, schedule.timezone).localDate,
+    row.skipDrawDate,
+  )
+  const [market] = await tx
+    .select()
+    .from(bettingMarkets)
+    .where(
+      and(
+        eq(bettingMarkets.localDate, localDate),
+        eq(bettingMarkets.status, 'open'),
+      ),
+    )
+  const cutoff = marketCutoff(
+    market ?? {
+      localDate,
+      timezone: schedule.timezone,
+      scheduledTime: schedule.time,
+      cutoffMinutes: row.bettingCloseMinutes,
+    },
+  )
+  return {
+    drawId: last.drawId,
+    localDate: last.localDate,
+    placeName: last.placeName,
+    open: now < cutoff,
+    closesAt: cutoff.toISOString(),
+  }
+}
+
 function bettingWindowView(
   row: typeof bettingMarkets.$inferSelect & { opensAt?: string | null },
   now: Date,
@@ -471,9 +584,7 @@ function bettingWindowView(
     row.cutoffMinutes,
     row.timezone,
   )
-  const cutoffInstant =
-    scheduledInstant(row.localDate, row.scheduledTime, row.timezone).getTime() -
-    row.cutoffMinutes * 60_000
+  const cutoffInstant = marketCutoff(row)
   return {
     localDate: row.localDate,
     timezone: row.timezone,
@@ -481,11 +592,11 @@ function bettingWindowView(
     cutoffMinutes: row.cutoffMinutes,
     cutoffLocalDate: cutoff.localDate,
     cutoffLocalTime: cutoff.time,
-    cutoffAt: new Date(cutoffInstant).toISOString(),
+    cutoffAt: cutoffInstant.toISOString(),
     opensAt: row.opensAt ?? null,
     open:
       row.status === 'open' &&
-      now.getTime() < cutoffInstant &&
+      now < cutoffInstant &&
       (!row.opensAt || now.getTime() >= Date.parse(row.opensAt)),
   }
 }
@@ -501,6 +612,7 @@ function placeView(row: typeof places.$inferSelect): Place {
     active: row.active,
     logWeight: row.logWeight,
     healthLevel: row.healthLevel,
+    wheelColor: row.wheelColor,
   }
 }
 
@@ -806,6 +918,97 @@ async function currentSchedule(tx: Tx): Promise<Schedule> {
   const [row] = await tx.select().from(settings).where(eq(settings.id, 1))
   if (!row) fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
   return getScheduleFromRow(row)
+}
+
+async function wheelEventDrawDate(tx: Tx, now: Date): Promise<string> {
+  const [row] = await tx.select().from(settings).where(eq(settings.id, 1))
+  if (!row) fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
+  const schedule = getScheduleFromRow(row)
+  const localDate = localClock(now, schedule.timezone).localDate
+  const [todayDraw] = await tx
+    .select({ id: draws.id })
+    .from(draws)
+    .where(eq(draws.localDate, localDate))
+  return nextBettingDate(now, schedule, Boolean(todayDraw), row.skipDrawDate)
+}
+
+async function recordWheelEvent(
+  tx: Tx,
+  event: typeof wheelEvents.$inferInsert,
+) {
+  await tx.insert(wheelEvents).values(event)
+}
+
+async function recordRuleChanges(
+  tx: Tx,
+  changes: Partial<typeof settings.$inferSelect>,
+) {
+  const [before] = await tx.select().from(settings).where(eq(settings.id, 1))
+  if (!before)
+    fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
+  const differences: string[] = []
+  for (const key of Object.keys(changes) as (keyof typeof changes)[]) {
+    const value = changes[key]
+    if (before[key] === value || key === 'wheelSwitchTime') continue
+    const name = key
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .toLowerCase()
+      .replace(/^check in /, 'check-in ')
+    differences.push(
+      typeof value === 'string'
+        ? `${name} updated`
+        : `${name} ${before[key]} → ${value}`,
+    )
+  }
+  if (!differences.length) return
+  const createdAt = new Date()
+  await recordWheelEvent(tx, {
+    kind: 'rules-changed',
+    drawLocalDate: await wheelEventDrawDate(tx, createdAt),
+    createdAt,
+    description: `Game rules updated: ${differences.join(', ')}.`,
+  })
+}
+
+function resizedRestaurantCount(
+  before: { placeId: string; percent: number }[],
+  after: { placeId: string; percent: number }[],
+) {
+  const prior = new Map(before.map((place) => [place.placeId, place.percent]))
+  return after.filter((place) => {
+    const value = prior.get(place.placeId)
+    return (
+      value === undefined ||
+      Math.abs(value - place.percent) >
+        8 * Number.EPSILON * Math.max(value, place.percent)
+    )
+  }).length
+}
+
+async function openInfluenceCount(tx: Tx) {
+  const [row] = await tx
+    .select({ count: sql<number>`count(*)::int` })
+    .from(influenceLots)
+    .innerJoin(bettingMarkets, eq(influenceLots.marketId, bettingMarkets.id))
+    .where(
+      and(eq(bettingMarkets.status, 'open'), isNull(influenceLots.withdrawnAt)),
+    )
+  return row?.count ?? 0
+}
+
+function displayWeight(logWeight: number) {
+  const weight = Math.exp(logWeight)
+  return Number.isFinite(weight)
+    ? Number(weight.toPrecision(5)).toString()
+    : `log weight ${logWeight.toFixed(3)}`
+}
+
+function scheduleDescription(schedule: Schedule) {
+  const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+  const weekdays = schedule.weekdays
+    .map((weekday) => weekdayNames[weekday - 1])
+    .join(', ')
+  return `${weekdays} at ${schedule.time} (${schedule.timezone})`
 }
 
 async function setupStatusInTransaction(tx: Tx): Promise<SetupStatus> {
@@ -1248,11 +1451,6 @@ export class GameService {
       )
     return transaction(this.database, async (tx) => {
       const instant = new Date()
-      await this.refundAllOpenInfluence(
-        tx,
-        instant,
-        'Restaurant odds changed by an administrator',
-      )
       const active = await tx
         .select({
           id: places.id,
@@ -1275,9 +1473,37 @@ export class GameService {
           'The active restaurant list changed. Refresh and try again.',
         )
       const total = supplied.reduce((sum, entry) => sum + entry.percent, 0)
+      const before = await this.listRestaurantOddsIn(tx)
+      const requested = supplied.map((entry) => ({
+        placeId: entry.placeId,
+        percent: (entry.percent / total) * 100,
+      }))
+      const pendingInfluenceCount = await openInfluenceCount(tx)
+      if (
+        resizedRestaurantCount(before.places, requested) === 0 &&
+        pendingInfluenceCount === 0
+      )
+        return before
+
+      await this.refundAllOpenInfluence(
+        tx,
+        instant,
+        'Restaurant odds changed by an administrator',
+      )
+      const activeAfterRefund = await tx
+        .select({
+          id: places.id,
+          name: places.name,
+          logWeight: places.logWeight,
+        })
+        .from(places)
+        .where(eq(places.active, true))
+        .orderBy(asc(places.id))
       // Refunds restore base weights first. Preserve their total in log space,
       // including weights too small or large to exponentiate directly.
-      const logTotalWeight = newPlaceLogWeight(active) + Math.log(active.length)
+      const logTotalWeight =
+        newPlaceLogWeight(activeAfterRefund) +
+        Math.log(activeAfterRefund.length)
       for (const entry of supplied) {
         const weight = entry.percent / total
         if (!Number.isFinite(weight) || weight <= 0)
@@ -1291,7 +1517,19 @@ export class GameService {
           .set({ logWeight: logTotalWeight + Math.log(weight) })
           .where(eq(places.id, entry.placeId))
       }
-      return this.listRestaurantOddsIn(tx)
+      const result = await this.listRestaurantOddsIn(tx)
+      const resizedPlaces = resizedRestaurantCount(before.places, result.places)
+      if (resizedPlaces > 0 || pendingInfluenceCount > 0)
+        await recordWheelEvent(tx, {
+          kind: 'odds-changed',
+          drawLocalDate: await wheelEventDrawDate(tx, instant),
+          createdAt: instant,
+          description:
+            resizedPlaces > 0
+              ? `Restaurant odds changed for ${resizedPlaces} places.`
+              : `Restaurant odds were reapplied across ${activeAfterRefund.length} places after pending influence was refunded.`,
+        })
+      return result
     })
   }
 
@@ -1623,15 +1861,26 @@ export class GameService {
   }
 
   async savePlace(
-    input: { name?: string; active?: boolean; healthLevel?: HealthLevel },
+    input: {
+      name?: string
+      active?: boolean
+      healthLevel?: HealthLevel
+      wheelColor?: string | null
+    },
     id?: string,
   ): Promise<Place> {
+    if (
+      input.wheelColor != null &&
+      !wheelColor.safeParse(input.wheelColor).success
+    )
+      fail(400, 'INVALID_WHEEL_COLOR', 'Choose a six-digit hex colour.')
     if (
       input.healthLevel !== undefined &&
       !healthLevel.safeParse(input.healthLevel).success
     )
       fail(400, 'INVALID_HEALTH_LEVEL', 'Choose Treat, Balanced or Healthy.')
     return transaction(this.database, async (tx) => {
+      const instant = new Date()
       if (!id) {
         if (input.name === undefined)
           fail(400, 'INVALID_NAME', 'Name is required.')
@@ -1647,34 +1896,74 @@ export class GameService {
             name: normalizedName(input.name),
             logWeight,
             healthLevel: input.healthLevel ?? 'balanced',
+            wheelColor: input.wheelColor,
           })
           .returning()
+        await recordWheelEvent(tx, {
+          kind: 'place-added',
+          drawLocalDate: await wheelEventDrawDate(tx, instant),
+          createdAt: instant,
+          placeId: row!.id,
+          placeName: row!.name,
+          description: `Added ${row!.name} to the wheel.`,
+        })
         return placeView(row!)
       }
       const [current] = await tx.select().from(places).where(eq(places.id, id))
       if (!current) fail(404, 'PLACE_NOT_FOUND', 'Place was not found.')
-      if (input.active === false && current.active) {
-        await this.refundPlaceActivity(tx, id, new Date())
-      }
-      if (
-        input.name === undefined &&
-        input.active === undefined &&
-        input.healthLevel === undefined
-      )
+      const nextName =
+        input.name === undefined ? current.name : normalizedName(input.name)
+      const nextActive = input.active ?? current.active
+      const nextHealthLevel = input.healthLevel ?? current.healthLevel
+      const nextWheelColor =
+        input.wheelColor === undefined ? current.wheelColor : input.wheelColor
+      const nameChanged = nextName !== current.name
+      const activeChanged = nextActive !== current.active
+      const healthChanged = nextHealthLevel !== current.healthLevel
+      const colorChanged =
+        nextWheelColor?.toLowerCase() !== current.wheelColor?.toLowerCase()
+      if (!nameChanged && !activeChanged && !healthChanged && !colorChanged)
         return placeView(current)
+
+      if (input.active === false && current.active) {
+        await this.refundPlaceActivity(tx, id, instant)
+      }
       const [row] = await tx
         .update(places)
         .set({
-          ...(input.name === undefined
-            ? {}
-            : { name: normalizedName(input.name) }),
-          ...(input.active === undefined ? {} : { active: input.active }),
-          ...(input.healthLevel === undefined
-            ? {}
-            : { healthLevel: input.healthLevel }),
+          name: nextName,
+          active: nextActive,
+          healthLevel: nextHealthLevel,
+          wheelColor: nextWheelColor,
         })
         .where(eq(places.id, id))
         .returning()
+      const changes = [
+        ...(nameChanged ? [`renamed from ${current.name}`] : []),
+        ...(healthChanged
+          ? [`health rating changed to ${nextHealthLevel}`]
+          : []),
+        ...(colorChanged
+          ? [
+              nextWheelColor
+                ? 'wheel colour changed'
+                : 'custom wheel colour cleared',
+            ]
+          : []),
+      ]
+      const description = activeChanged
+        ? nextActive
+          ? `Added ${row!.name} to the wheel.`
+          : `Removed ${current.name} from the wheel.`
+        : `Updated ${row!.name}: ${changes.join(', ')}.`
+      await recordWheelEvent(tx, {
+        kind: !current.active && row!.active ? 'place-added' : 'place-updated',
+        drawLocalDate: await wheelEventDrawDate(tx, instant),
+        createdAt: instant,
+        placeId: row!.id,
+        placeName: row!.name,
+        description,
+      })
       return placeView(row!)
     })
   }
@@ -1718,6 +2007,12 @@ export class GameService {
             .set({ skipDrawDate: null })
             .where(eq(settings.id, 1))
             .returning()
+          await recordWheelEvent(tx, {
+            kind: 'skip-cancelled',
+            drawLocalDate: row.skipDrawDate,
+            createdAt: now,
+            description: `The spin scheduled for ${row.skipDrawDate} was restored.`,
+          })
           return drawSkipFromRow(updated!, now)
         }
         return drawSkipFromRow(row, now)
@@ -1746,12 +2041,19 @@ export class GameService {
         .set({ skipDrawDate: localDate })
         .where(eq(settings.id, 1))
         .returning()
+      await recordWheelEvent(tx, {
+        kind: 'spin-skipped',
+        drawLocalDate: localDate,
+        createdAt: now,
+        description: `The spin scheduled for ${localDate} was skipped.`,
+      })
       return drawSkipFromRow(updated!, now)
     })
   }
 
   async setSchedule(schedule: Schedule): Promise<Schedule> {
     return transaction(this.database, async (tx) => {
+      const instant = new Date()
       const current = await currentSchedule(tx)
       if (
         current.timezone === schedule.timezone &&
@@ -1777,7 +2079,14 @@ export class GameService {
         .returning()
       if (!row)
         fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
-      return getScheduleFromRow(row)
+      const updated = getScheduleFromRow(row)
+      await recordWheelEvent(tx, {
+        kind: 'schedule-changed',
+        drawLocalDate: await wheelEventDrawDate(tx, instant),
+        createdAt: instant,
+        description: `Schedule changed from ${scheduleDescription(current)} to ${scheduleDescription(updated)}.`,
+      })
+      return updated
     })
   }
 
@@ -1808,6 +2117,9 @@ export class GameService {
           )
         return {
           balance: currentBalance,
+          reservedInfluence:
+            (await outstandingInfluenceTokens(tx, participantId))[0]?.tokens ??
+            0,
           ledger: (await tokenLedgerActivity(tx, participantId)).map(
             tokenActivityView,
           ),
@@ -1899,23 +2211,7 @@ export class GameService {
             and(eq(bets.status, 'open'), eq(bettingMarkets.status, 'open')),
           )
           .groupBy(bets.participantId)
-        const pendingInfluence = await typedTx
-          .select({
-            participantId: influenceLots.participantId,
-            tokens: sql<number>`sum(${influenceLots.tokenCost})::float8`,
-          })
-          .from(influenceLots)
-          .innerJoin(
-            bettingMarkets,
-            eq(influenceLots.marketId, bettingMarkets.id),
-          )
-          .where(
-            and(
-              isNull(influenceLots.withdrawnAt),
-              eq(bettingMarkets.status, 'open'),
-            ),
-          )
-          .groupBy(influenceLots.participantId)
+        const pendingInfluence = await outstandingInfluenceTokens(typedTx)
         const betTokens = new Map(
           pendingBets.map((row) => [row.participantId, row.tokens]),
         )
@@ -2008,6 +2304,14 @@ export class GameService {
           configuration.timezone,
           scope === 'draw' ? localDate : undefined,
         )
+        const recordedDraws = await typedTx
+          .select()
+          .from(draws)
+          .where(
+            scope === 'draw'
+              ? eq(draws.localDate, localDate)
+              : sql`(${draws.drawnAt} at time zone ${configuration.timezone})::date = ${localDate}::date`,
+          )
         const dayBets = await typedTx
           .select({
             bet: bets,
@@ -2037,6 +2341,44 @@ export class GameService {
             participantId: row.participantId,
             participantName: row.participantName,
           })),
+          draws: recordedDraws.map((row) => ({
+            id: row.id,
+            localDate: row.localDate,
+            timezone: row.timezone,
+            placeId: row.placeId,
+            placeName: row.placeName,
+            drawnAt: row.drawnAt.toISOString(),
+            snapshot: row.snapshot.map(
+              ({
+                placeId,
+                name,
+                probability,
+                postDrawProbability,
+                removedAfterDraw,
+              }) => ({
+                placeId,
+                name,
+                probability,
+                ...(postDrawProbability === undefined
+                  ? {}
+                  : { postDrawProbability }),
+                ...(removedAfterDraw === undefined ? {} : { removedAfterDraw }),
+              }),
+            ),
+          })),
+          betActions: await this.dailyBetActions(
+            typedTx,
+            ledger,
+            localDate,
+            scope,
+            configuration.timezone,
+          ),
+          wheelEvents: await this.dailyWheelEvents(
+            typedTx,
+            localDate,
+            scope,
+            configuration.timezone,
+          ),
           bets: dayBets.map(
             ({ bet, participantId: ownerId, participantName }) => {
               const currentProbability =
@@ -2060,12 +2402,7 @@ export class GameService {
             },
           ),
           positions,
-          healthBonuses: (
-            await typedTx
-              .select()
-              .from(draws)
-              .where(eq(draws.localDate, localDate))
-          )
+          healthBonuses: recordedDraws
             .filter((row) => row.healthBonus !== null)
             .map((row) => ({
               drawId: row.id,
@@ -2077,6 +2414,157 @@ export class GameService {
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
     )
+  }
+
+  private async dailyBetActions(
+    tx: Tx,
+    ledger: Awaited<ReturnType<typeof tokenLedgerActivity>>,
+    localDate: string,
+    scope: 'day' | 'draw',
+    timezone: string,
+  ) {
+    const savedBet = sql`${betRequests.response} -> 'bet'`
+    const savedAt = sql`(${savedBet} ->> 'updatedAt')::timestamptz`
+    // Rank before filtering by calendar day, so a change made a day after placement stays an edit.
+    const datedReceipts = tx
+      .select({
+        id: betRequests.id,
+        participantId: betRequests.participantId,
+        response: betRequests.response,
+        localDate: sql<string>`${savedBet} ->> 'localDate'`.as('draw_date'),
+        savedAt: sql`${savedAt}`.as('saved_at'),
+        first: sql<boolean>`row_number() over (
+          partition by ${savedBet} ->> 'id'
+          order by ${savedAt}, ${betRequests.createdAt}, ${betRequests.id}
+        ) = 1`.as('first_receipt'),
+      })
+      .from(betRequests)
+      .where(sql`jsonb_typeof(${savedBet}) = 'object'`)
+      .as('dated_receipts')
+    const receipts = await tx
+      .select({
+        id: datedReceipts.id,
+        participantId: datedReceipts.participantId,
+        response: datedReceipts.response,
+        first: datedReceipts.first,
+        participantName: participants.name,
+      })
+      .from(datedReceipts)
+      .innerJoin(participants, eq(datedReceipts.participantId, participants.id))
+      .where(
+        scope === 'draw'
+          ? eq(datedReceipts.localDate, localDate)
+          : sql`(${datedReceipts.savedAt} at time zone ${timezone})::date = ${localDate}::date`,
+      )
+    const actions = []
+    for (const receipt of receipts) {
+      const savedBet = (receipt.response as { bet?: unknown }).bet
+      const parsedBet = betViewSchema.safeParse(savedBet)
+      if (!parsedBet.success) continue
+      const bet = parsedBet.data
+      actions.push({
+        id: receipt.id,
+        participantId: receipt.participantId,
+        participantName: receipt.participantName,
+        createdAt: bet.updatedAt,
+        action: receipt.first ? ('placed' as const) : ('updated' as const),
+        bet,
+      })
+    }
+
+    const resultDate =
+      scope === 'draw'
+        ? eq(bets.localDate, localDate)
+        : sql`((${bets.settledAt} at time zone ${timezone})::date = ${localDate}::date)`
+    const settledBets = await tx
+      .select({
+        bet: bets,
+        participantId: participants.id,
+        participantName: participants.name,
+      })
+      .from(bets)
+      .innerJoin(participants, eq(bets.participantId, participants.id))
+      .where(and(resultDate, sql`${bets.status} <> 'open'`))
+      .orderBy(asc(bets.settledAt), asc(bets.id))
+    for (const { bet: row, participantId, participantName } of settledBets) {
+      if (row.status === 'open' || !row.settledAt) continue
+      actions.push({
+        id: row.id,
+        participantId,
+        participantName,
+        createdAt: row.settledAt.toISOString(),
+        action: row.status,
+        bet: betView(row),
+      })
+    }
+    // Older single-bet clients can reopen a cancelled slip. The original refund is still in the ledger.
+    for (const row of ledger) {
+      if (
+        !row.releasedBetStatus ||
+        !row.betId ||
+        !row.betLocalDate ||
+        !row.placeId ||
+        !row.placeName
+      )
+        continue
+      const createdAt = row.createdAt.toISOString()
+      if (
+        actions.some(
+          (event) =>
+            event.bet.id === row.betId &&
+            event.createdAt === createdAt &&
+            event.action === row.releasedBetStatus,
+        )
+      )
+        continue
+      actions.push({
+        id: row.id,
+        createdAt,
+        participantId: row.participantId,
+        participantName: row.participantName,
+        action: row.releasedBetStatus,
+        bet: {
+          id: row.betId,
+          placeId: row.placeId,
+          placeName: row.placeName,
+          localDate: row.betLocalDate,
+          stake: row.delta,
+          status: row.releasedBetStatus,
+          payout: 0,
+          probability: null,
+          settledAt: createdAt,
+          updatedAt: createdAt,
+        },
+      })
+    }
+    actions.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    return actions
+  }
+
+  private async dailyWheelEvents(
+    tx: Tx,
+    localDate: string,
+    scope: 'day' | 'draw',
+    timezone: string,
+  ) {
+    const dateFilter =
+      scope === 'draw'
+        ? eq(wheelEvents.drawLocalDate, localDate)
+        : sql`(${wheelEvents.createdAt} at time zone ${timezone})::date = ${localDate}::date`
+    const rows = await tx
+      .select()
+      .from(wheelEvents)
+      .where(dateFilter)
+      .orderBy(desc(wheelEvents.createdAt), desc(wheelEvents.id))
+    return rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      drawLocalDate: row.drawLocalDate,
+      createdAt: row.createdAt.toISOString(),
+      placeId: row.placeId,
+      placeName: row.placeName,
+      description: row.description,
+    }))
   }
 
   private async dailyInfluencePositions(
@@ -2494,9 +2982,14 @@ export class GameService {
         .where(and(eq(places.id, parsed.data.placeId), eq(places.active, true)))
       if (!place)
         fail(404, 'PLACE_NOT_FOUND', 'That restaurant is not on the wheel.')
+      const pendingInfluenceCount = await openInfluenceCount(tx)
+      const weightChanged = Math.exp(place.logWeight) !== parsed.data.weight
+      if (!weightChanged && pendingInfluenceCount === 0) return placeView(place)
+      const instant = new Date()
+      const before = await this.listRestaurantOddsIn(tx)
       await this.refundAllOpenInfluence(
         tx,
-        new Date(),
+        instant,
         'Influence refunded before an admin weight override',
       )
       const [updated] = await tx
@@ -2504,6 +2997,26 @@ export class GameService {
         .set({ logWeight: Math.log(parsed.data.weight) })
         .where(eq(places.id, place.id))
         .returning()
+      const after = await this.listRestaurantOddsIn(tx)
+      const previousChance = before.places.find(
+        (entry) => entry.placeId === place.id,
+      )?.percent
+      const updatedChance = after.places.find(
+        (entry) => entry.placeId === place.id,
+      )?.percent
+      if (
+        weightChanged ||
+        pendingInfluenceCount > 0 ||
+        resizedRestaurantCount(before.places, after.places) > 0
+      )
+        await recordWheelEvent(tx, {
+          kind: 'odds-changed',
+          drawLocalDate: await wheelEventDrawDate(tx, instant),
+          createdAt: instant,
+          placeId: place.id,
+          placeName: updated!.name,
+          description: `Set ${updated!.name} relative weight from ${displayWeight(place.logWeight)} to ${displayWeight(updated!.logWeight)} and chance from ${(previousChance ?? 0).toFixed(2)}% to ${(updatedChance ?? 0).toFixed(2)}%.${pendingInfluenceCount > 0 ? ` Returned ${pendingInfluenceCount} pending influence units.` : ''}`,
+        })
       return placeView(updated!)
     })
   }
@@ -2922,13 +3435,12 @@ export class GameService {
         'Provide a health bonus multiplier greater than 1 and at most 100.',
       )
     return transaction(this.database, async (tx) => {
-      await tx
-        .update(settings)
-        .set({
-          healthBonusEnabled: parsed.data.enabled,
-          healthBonusMultiplier: parsed.data.multiplier,
-        })
-        .where(eq(settings.id, 1))
+      const changes = {
+        healthBonusEnabled: parsed.data.enabled,
+        healthBonusMultiplier: parsed.data.multiplier,
+      }
+      await recordRuleChanges(tx, changes)
+      await tx.update(settings).set(changes).where(eq(settings.id, 1))
       return parsed.data
     })
   }
@@ -3044,6 +3556,7 @@ export class GameService {
         'Provide positive whole token amounts and valid odds multipliers.',
       )
     return transaction(this.database, async (tx) => {
+      await recordRuleChanges(tx, parsed.data)
       const [row] = await tx
         .update(settings)
         .set(parsed.data)
@@ -3064,6 +3577,7 @@ export class GameService {
         'Provide a valid switch time and check-in pledge.',
       )
     return transaction(this.database, async (tx) => {
+      await recordRuleChanges(tx, parsed.data)
       const [row] = await tx
         .update(settings)
         .set(parsed.data)
@@ -3083,29 +3597,20 @@ export class GameService {
       async (tx) => {
         await requireSetupComplete(tx as Tx)
         await activeParticipant(tx as Tx, participantId)
-        const schedule = await currentSchedule(tx as Tx)
-        const [draw] = await tx
-          .select()
-          .from(draws)
-          .where(
-            eq(draws.localDate, localClock(now, schedule.timezone).localDate),
-          )
-        if (!draw) return { drawId: null, checkedIn: false, open: false }
+        const window = await attendanceWindow(tx as Tx, now)
+        if (!window) return { drawId: null, checkedIn: false, open: false }
         const [record] = await tx
           .select({ id: attendance.id })
           .from(attendance)
           .where(
             and(
               eq(attendance.participantId, participantId),
-              eq(attendance.drawId, draw.id),
+              eq(attendance.drawId, window.drawId),
             ),
           )
         return {
-          drawId: draw.id,
+          ...window,
           checkedIn: Boolean(record),
-          open:
-            localClock(now, draw.timezone).localDate === draw.localDate &&
-            now.getTime() >= draw.drawnAt.getTime(),
         }
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' },
@@ -3133,15 +3638,16 @@ export class GameService {
             name: places.name,
             logWeight: places.logWeight,
             healthLevel: places.healthLevel,
+            wheelColor: places.wheelColor,
           })
           .from(places)
           .where(eq(places.active, true))
           .orderBy(asc(places.id))
-        const odds = probabilities(active).map((item) => ({
+        const odds = probabilities(active).map((item, index) => ({
           placeId: item.id,
-          name: active.find((place) => place.id === item.id)!.name,
-          healthLevel: active.find((place) => place.id === item.id)!
-            .healthLevel,
+          name: active[index]!.name,
+          healthLevel: active[index]!.healthLevel,
+          wheelColor: active[index]!.wheelColor,
           probability: item.probability,
         }))
         const restaurantCheckIns = await tx
@@ -3221,13 +3727,6 @@ export class GameService {
       const odds = probabilities(active)
       const winnerId = selectPlace(active, sample)!
       const winner = active.find((place) => place.id === winnerId)!
-      const snapshot = active.map((place) => ({
-        placeId: place.id,
-        name: place.name,
-        logWeight: place.logWeight,
-        probability: odds.find((item) => item.id === place.id)!.probability,
-        healthLevel: place.healthLevel,
-      }))
       const [rule] = await tx.select().from(settings).where(eq(settings.id, 1))
       const healthRule = {
         enabled: rule!.healthBonusEnabled,
@@ -3278,7 +3777,7 @@ export class GameService {
           rule!.autoRemoveBelowChancePercent,
         ),
       )
-      const winnerChance = probabilities(nextWeights).find(
+      const winnerChance = afterBonus.find(
         (place) => place.id === winner.id,
       )?.probability
       if (
@@ -3289,6 +3788,24 @@ export class GameService {
         removalIds.add(winner.id)
       if (!nextWeights.some((place) => place.id === winner.id))
         removalIds.add(winner.id)
+      const remainingOdds = new Map(
+        (removalIds.size
+          ? probabilities(
+              nextWeights.filter((place) => !removalIds.has(place.id)),
+            )
+          : afterBonus
+        ).map(({ id, probability }) => [id, probability]),
+      )
+      const snapshot = active.map((place, index) => ({
+        placeId: place.id,
+        name: place.name,
+        logWeight: place.logWeight,
+        probability: odds[index]!.probability,
+        healthLevel: place.healthLevel,
+        wheelColor: place.wheelColor,
+        postDrawProbability: remainingOdds.get(place.id) ?? 0,
+        ...(removalIds.has(place.id) ? { removedAfterDraw: true } : {}),
+      }))
       const [row] = await tx
         .insert(draws)
         .values({
@@ -3298,6 +3815,10 @@ export class GameService {
           placeName: winner.name,
           snapshot,
           spinDurationMs: rule!.wheelSpinSeconds * 1000,
+          spinStartsAt: wheelSpinStart(
+            scheduledInstant(due.localDate, schedule.time, schedule.timezone),
+            instant,
+          ),
           healthBonus,
           sample,
           drawnAt: instant,
@@ -3351,17 +3872,17 @@ export class GameService {
       await activeParticipant(tx, participantId)
       const prior = await existingKey(tx, participantId, key, hash)
       if (prior) return replay<AttendanceResponse>(prior)
-      const [draw] = await tx
-        .select()
-        .from(draws)
-        .where(eq(draws.id, input.drawId))
-      if (!draw) fail(404, 'DRAW_NOT_FOUND', 'Draw was not found.')
       const instant = now ?? new Date()
-      const clock = localClock(instant, draw.timezone)
-      if (
-        clock.localDate !== draw.localDate ||
-        instant.getTime() < draw.drawnAt.getTime()
-      )
+      const window = await attendanceWindow(tx, instant)
+      if (window?.drawId !== input.drawId) {
+        const [draw] = await tx
+          .select({ id: draws.id })
+          .from(draws)
+          .where(eq(draws.id, input.drawId))
+        if (!draw) fail(404, 'DRAW_NOT_FOUND', 'Draw was not found.')
+        fail(409, 'ATTENDANCE_CLOSED', 'The attendance window is closed.')
+      }
+      if (!window.open)
         fail(409, 'ATTENDANCE_CLOSED', 'The attendance window is closed.')
       const [already] = await tx
         .select({ id: attendance.id })
@@ -3369,14 +3890,14 @@ export class GameService {
         .where(
           and(
             eq(attendance.participantId, participantId),
-            eq(attendance.drawId, draw.id),
+            eq(attendance.drawId, input.drawId),
           ),
         )
       if (already)
         fail(409, 'ALREADY_ATTENDED', 'Attendance was already recorded.')
       const [checkin] = await tx
         .insert(attendance)
-        .values({ participantId, drawId: draw.id })
+        .values({ participantId, drawId: input.drawId, createdAt: instant })
         .returning()
       const { attendanceReward } = await currentEconomy(tx)
       const total = (await balance(tx, participantId)) + attendanceReward
@@ -3387,7 +3908,7 @@ export class GameService {
           'The token balance exceeds the supported range.',
         )
       const response = {
-        drawId: draw.id,
+        drawId: input.drawId,
         awardedTokens: attendanceReward,
         balance: total,
       } satisfies AttendanceResponse
@@ -3396,6 +3917,7 @@ export class GameService {
         attendanceId: checkin!.id,
         delta: attendanceReward,
         kind: 'attendance',
+        createdAt: instant,
         idempotencyKey: key,
         requestHash: hash,
         response,

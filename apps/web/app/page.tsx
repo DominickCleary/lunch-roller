@@ -23,20 +23,23 @@ import {
   defaultGamePreferences,
   defaultHealthRuleSettings,
 } from '@lunch/contracts'
-import { scheduledInstant } from '@lunch/domain'
+import { nextBettingDate, scheduledInstant } from '@lunch/domain'
 import Image from 'next/image'
 import Link from 'next/link'
 import type { FormEvent } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { calendarDateLabel } from '../lib/date-label'
-import { approximateOdds, weightInput } from '../lib/odds'
+import { weightInput } from '../lib/odds'
 import {
   animationPlan,
   serverClockAnchor,
   spinIsLive,
 } from '../lib/wheel-animation'
 import {
-  wheelColors,
+  resolveWheelColors,
+  wheelChance,
+  wheelColorsByPlace,
+  wheelLabelColor,
   wheelRestingRotation,
   wheelSliceColor,
 } from '../lib/wheel-colors'
@@ -51,12 +54,13 @@ import { RulesHelp } from './rules-help'
 import { TeamActivity } from './team-activity'
 import { ThemeToggle } from './theme-toggle'
 import {
-  combineInfluenceEntries,
+  recentLedgerRows,
   TokenEntryDescription,
   WalletBets,
 } from './token-history'
 import { TokenTransfer } from './token-transfer'
 import { useGameStateEvents } from './use-game-state-events'
+import { useScheduledOpening } from './use-scheduled-opening'
 import { useWheelAnimation } from './use-wheel-animation'
 import { WinnerCelebration } from './winner-celebration'
 import './countdown-banner.css'
@@ -399,14 +403,12 @@ export default function Home() {
   const latestBetRequest = useRef(0)
   const latestWalletRequest = useRef(0)
   const latestInfluenceRequest = useRef(0)
-  const [checkInConfirmOpen, setCheckInConfirmOpen] = useState(false)
+  const [checkInTarget, setCheckInTarget] = useState<string | null>(null)
   const checkInTrigger = useRef<HTMLButtonElement | null>(null)
-  const checkInConfirmed = useRef(false)
   const checkInSubmitting = useRef(false)
   const checkInConfirmation = useRef<HTMLParagraphElement | null>(null)
   const [attendance, setAttendance] = useState<{
     participantId: string
-    drawId: string
     status: AttendanceStatus
   } | null>(null)
   const [participantId, setParticipantId] = useState('')
@@ -471,21 +473,38 @@ export default function Home() {
     const data = await request<TodayResponse>('/today')
     if (requestId === latestTodayRequest.current) {
       clockAnchor.current = serverClockAnchor(
-        data.serverTime,
+        data,
         requestedAt,
         performance.now(),
         Date.now(),
+        clockAnchor.current,
       )
       setToday(data)
     }
     return data
   }, [])
+  const marketDate = currentBets?.window.localDate
+  const nextSpinDate = today?.result
+    ? marketDate && marketDate > today.result.localDate
+      ? marketDate
+      : nextBettingDate(new Date(today.result.drawnAt), today.schedule, true)
+    : today?.wheel.localDate
+  const spinTime = today?.schedule.time
+  const spinZone = today?.schedule.timezone
+  const dueAt = useMemo(
+    () =>
+      nextSpinDate && spinTime && spinZone
+        ? scheduledInstant(nextSpinDate, spinTime, spinZone).getTime()
+        : null,
+    [nextSpinDate, spinTime, spinZone],
+  )
+
   const {
     wheelRef,
     rotation,
     pointerColor: animationPointerColor,
-    spin,
-    live: liveReveal,
+    spin: resultSpin,
+    live: liveResult,
     snapshot: animationSnapshot,
     replay: replayResult,
     celebration,
@@ -497,10 +516,8 @@ export default function Home() {
     getServerNow,
     revealPending: Boolean(
       savedResult?.animation &&
-        today?.serverTime &&
-        spinIsLive(savedResult.animation, Date.parse(today.serverTime)),
+        spinIsLive(savedResult.animation, getServerNow()),
     ),
-    colors: wheelColors,
   })
 
   const refresh = useCallback(
@@ -735,12 +752,7 @@ export default function Home() {
     const tick = async (wake = false) => {
       if (document.hidden || loading) return
       const now = getServerNow()
-      const dueAt = scheduledInstant(
-        today.localDate,
-        today.schedule.time,
-        today.schedule.timezone,
-      ).getTime()
-      const nearDraw = today.status === 'pending' && now >= dueAt - 60000
+      const nearDraw = dueAt !== null && now >= dueAt - 60_000
       const live = today.result && spinIsLive(animationPlan(today.result), now)
       if (!wake && !nearDraw && !live) return
       loading = true
@@ -761,7 +773,7 @@ export default function Home() {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [entryStage, today, getServerNow, loadToday])
+  }, [entryStage, today, dueAt, getServerNow, loadToday])
 
   const refreshBets = useCallback(
     async (selected: string): Promise<boolean> => {
@@ -1073,20 +1085,12 @@ export default function Home() {
   }, [entryStage, participantId, refreshBets])
 
   useEffect(() => {
-    const selectedId = participantId
-    const drawId = today?.result?.id
     const requestId = ++latestAttendanceRequest.current
-    if (entryStage !== 'game' || !selectedId || !drawId) return
-    void request<AttendanceStatus>('/attendance', {}, selectedId)
+    if (entryStage !== 'game' || !participantId || !today) return
+    void request<AttendanceStatus>('/attendance', {}, participantId)
       .then((status) => {
-        if (
-          requestId === latestAttendanceRequest.current &&
-          participantId === selectedId &&
-          today?.result?.id === drawId &&
-          status.drawId === drawId
-        ) {
-          setAttendance({ participantId: selectedId, drawId, status })
-        }
+        if (requestId === latestAttendanceRequest.current)
+          setAttendance({ participantId, status })
       })
       .catch(() => undefined)
     return () => {
@@ -1094,6 +1098,23 @@ export default function Home() {
         latestAttendanceRequest.current += 1
     }
   }, [entryStage, participantId, today])
+
+  const attendanceCutoff = attendance?.status.closesAt
+  const attendanceOpen = attendance?.status.open
+  useEffect(() => {
+    if (!attendanceOpen || !attendanceCutoff) return
+    const timer = window.setTimeout(
+      () => {
+        setAttendance((current) =>
+          current && current.status.closesAt === attendanceCutoff
+            ? { ...current, status: { ...current.status, open: false } }
+            : current,
+        )
+      },
+      Math.max(0, Date.parse(attendanceCutoff) - getServerNow()),
+    )
+    return () => clearTimeout(timer)
+  }, [attendanceOpen, attendanceCutoff, getServerNow])
 
   async function refundSpot(placeId: string) {
     if (
@@ -1130,9 +1151,11 @@ export default function Home() {
     setCurrentInfluence(null)
     setInfluenceError('')
     setAttendance(null)
+    setCheckInTarget(null)
     localStorage.removeItem(storageKey)
     setParticipantId('')
     setWallet(null)
+    setShowAllLedger(false)
     setNameDraft('')
     setEntryStage('name')
     void request<{ participants: Participant[] }>('/participants')
@@ -1141,12 +1164,36 @@ export default function Home() {
   }
 
   const odds = useMemo(() => today?.odds ?? [], [today])
+  const liveColors = useMemo(() => resolveWheelColors(odds), [odds])
+  const colorByPlace = useMemo(
+    () => wheelColorsByPlace(odds, liveColors),
+    [odds, liveColors],
+  )
+  const anchor = clockAnchor.current
+  const opening = useScheduledOpening(
+    wheelRef,
+    entryStage === 'game' &&
+      odds.length &&
+      !resultSpin &&
+      !celebration &&
+      dueAt !== null &&
+      anchor
+      ? dueAt - anchor.serverMs + anchor.clientMs
+      : null,
+    (today?.preferences.wheelSpinSeconds ?? 20) * 1000,
+    (angle) => wheelSliceColor(odds, angle, liveColors),
+  )
+  const spin = resultSpin || opening
+  const liveReveal = liveResult || opening
   const currentEconomy: RestaurantEconomySettings = {
     ...fallbackEconomySettings,
     ...today?.economy,
   }
   const editedBet = currentBets?.bets.find((bet) => bet.id === editingBetId)
-  const betDraftBalance = (wallet?.balance ?? 0) + (editedBet?.stake ?? 0)
+  const betDraftBalance = Math.min(
+    2147483647,
+    (wallet?.balance ?? 0) + (editedBet?.stake ?? 0),
+  )
   const canCreateBet = Boolean(
     currentBets && currentBets.bets.length < currentBets.maxBetsPerPlayer,
   )
@@ -1165,20 +1212,46 @@ export default function Home() {
         wheelOptions,
         showingTodayResult ? savedResult?.placeId : undefined,
       )
+  const sliceColors = useMemo(
+    () => (activeReplay ? resolveWheelColors(activeReplay) : liveColors),
+    [activeReplay, liveColors],
+  )
+  const slices = useMemo(() => {
+    let end = 0
+    return wheelOptions.map((option, i) => {
+      const start = end
+      end += option.probability * 360
+      const color = sliceColors[i]!
+      return {
+        ...option,
+        start,
+        end,
+        mid: (start + end) / 2,
+        color,
+        ink: wheelLabelColor(color),
+        chance: wheelChance(option.probability),
+      }
+    })
+  }, [wheelOptions, sliceColors])
   const gradient = useMemo(() => {
-    if (!wheelOptions.length) return '#d9ddd1'
-    let at = 0
-    const stops = wheelOptions.map((option, index) => {
-      const start = at
-      at += option.probability * 360
-      return `${wheelColors[index % wheelColors.length]} ${start}deg ${at}deg`
+    if (!slices.length) return 'var(--surface-muted)'
+    const hasSeams = slices.filter((slice) => slice.probability > 0).length > 1
+    const stops = slices.flatMap(({ start, end, color }) => {
+      if (end <= start) return []
+      const seam = hasSeams ? Math.min(0.35, (end - start) / 8) : 0
+      return seam
+        ? [
+            `#32383a ${start}deg ${start + seam}deg`,
+            `${color} ${start + seam}deg ${end}deg`,
+          ]
+        : [`${color} ${start}deg ${end}deg`]
     })
     return `conic-gradient(${stops.join(',')})`
-  }, [wheelOptions])
+  }, [slices])
   const pointerColor =
     spin || activeReplay
       ? animationPointerColor
-      : wheelSliceColor(wheelOptions, wheelRotation, wheelColors)
+      : wheelSliceColor(wheelOptions, wheelRotation, sliceColors)
 
   async function selectParticipant(event: FormEvent) {
     event.preventDefault()
@@ -1266,11 +1339,12 @@ export default function Home() {
         localStorage.removeItem(pendingKey)
         const drawId = (payload as { drawId: string }).drawId
         latestAttendanceRequest.current += 1
-        setAttendance({
-          participantId,
-          drawId,
-          status: { drawId, checkedIn: true, open: true },
-        })
+        setAttendance((current) =>
+          current?.participantId === participantId &&
+          current.status.drawId === drawId
+            ? { ...current, status: { ...current.status, checkedIn: true } }
+            : current,
+        )
         setNotice(
           route === '/attendance' && result.awardedTokens !== undefined
             ? `Check-in complete — ${result.awardedTokens} tokens added.`
@@ -1305,15 +1379,30 @@ export default function Home() {
       if (
         route === '/attendance' &&
         caught instanceof ApiRequestError &&
+        caught.code === 'ATTENDANCE_CLOSED'
+      ) {
+        const { drawId } = payload as { drawId: string }
+        setAttendance((current) =>
+          current?.participantId === participantId &&
+          current.status.drawId === drawId
+            ? { ...current, status: { ...current.status, open: false } }
+            : current,
+        )
+        setCheckInTarget(null)
+      }
+      if (
+        route === '/attendance' &&
+        caught instanceof ApiRequestError &&
         caught.code === 'ALREADY_ATTENDED'
       ) {
         const drawId = (payload as { drawId: string }).drawId
         latestAttendanceRequest.current += 1
-        setAttendance({
-          participantId,
-          drawId,
-          status: { drawId, checkedIn: true, open: true },
-        })
+        setAttendance((current) =>
+          current?.participantId === participantId &&
+          current.status.drawId === drawId
+            ? { ...current, status: { ...current.status, checkedIn: true } }
+            : current,
+        )
         try {
           const status = await request<AttendanceStatus>(
             '/attendance',
@@ -1321,8 +1410,8 @@ export default function Home() {
             participantId,
           )
           if (status.drawId === drawId && status.checkedIn) {
-            setAttendance({ participantId, drawId, status })
-            setNotice('You have already checked in for today.')
+            setAttendance({ participantId, status })
+            setNotice('You have already checked in for this lunch.')
             return true
           }
         } catch {
@@ -1533,21 +1622,33 @@ export default function Home() {
     }
   }
 
+  const recentLedger = useMemo(
+    () => recentLedgerRows(wallet?.ledger ?? []),
+    [wallet],
+  )
   const currentName = participants.find(
     (person) => person.id === participantId,
   )?.name
-  const displayedDrawId = today?.result?.id ?? null
   const displayedAttendance =
-    attendance &&
-    attendance.participantId === participantId &&
-    attendance.drawId === displayedDrawId
+    attendance?.participantId === participantId &&
+    (!savedResult || attendance.status.drawId === savedResult.id)
       ? attendance.status
+      : null
+  const displayedDrawId = displayedAttendance?.drawId
+  const attendanceWinner =
+    displayedAttendance?.placeName && displayedAttendance.localDate
+      ? {
+          placeName: displayedAttendance.placeName,
+          localDate: displayedAttendance.localDate,
+        }
       : null
   const canCheckIn = Boolean(
     displayedDrawId &&
-      displayedAttendance?.drawId === displayedDrawId &&
-      displayedAttendance.open &&
-      !displayedAttendance.checkedIn,
+      !liveReveal &&
+      displayedAttendance?.open &&
+      !displayedAttendance.checkedIn &&
+      (!displayedAttendance.closesAt ||
+        getServerNow() < Date.parse(displayedAttendance.closesAt)),
   )
   const wheelTargetDate = today?.wheel.localDate
   const wheelTargetLabel = wheelTargetDate
@@ -1555,7 +1656,7 @@ export default function Home() {
     : ''
 
   const closeCheckInDialog = useCallback(() => {
-    setCheckInConfirmOpen(false)
+    setCheckInTarget(null)
     window.setTimeout(() => checkInTrigger.current?.focus(), 0)
   }, [])
 
@@ -1999,16 +2100,18 @@ export default function Home() {
 
       {entryStage === 'game' && today?.wheel.localDate && (
         <CountdownBanner
-          localDate={today.wheel.localDate}
+          localDate={
+            liveResult && today.result
+              ? today.result.localDate
+              : (nextSpinDate ?? today.wheel.localDate)
+          }
           drawTime={today.schedule.time}
           timezone={today.schedule.timezone}
           window={currentBets?.window ?? null}
           fallbackCutoffMinutes={today.preferences.bettingCloseMinutes}
           getServerNow={getServerNow}
           spinning={liveReveal}
-          winner={
-            today.status === 'drawn' && today.result ? today.result : null
-          }
+          winner={today.result ?? attendanceWinner}
         />
       )}
 
@@ -2072,7 +2175,7 @@ export default function Home() {
               {celebration && mainView === 'wheel' && (
                 <WinnerCelebration
                   key={celebration.id}
-                  winner={celebration.placeName}
+                  winner={celebration}
                   onClose={closeCelebration}
                 />
               )}
@@ -2087,7 +2190,9 @@ export default function Home() {
                   <div
                     className="pointer"
                     aria-hidden="true"
-                    style={{ color: pointerColor }}
+                    style={{
+                      color: opening ? 'var(--opening-pointer)' : pointerColor,
+                    }}
                   >
                     ◀
                   </div>
@@ -2108,32 +2213,47 @@ export default function Home() {
                       transform: `rotate(${wheelRotation}deg)`,
                     }}
                     role="img"
+                    aria-description={slices
+                      .map((slice) => `${slice.name} ${slice.chance}`)
+                      .join(', ')}
                     aria-label={
                       wheelOptions.length
                         ? `Wheel with ${wheelOptions.length} lunch places, sized by ${activeReplay ? 'the saved draw' : 'live odds for the next scheduled draw'}`
                         : 'Empty lunch wheel'
                     }
                   >
-                    {wheelOptions.length
-                      ? wheelOptions.map((option, index) => (
+                    {slices.map((slice) => {
+                      const leftSide = (slice.mid + wheelRotation) % 360 > 180
+                      return (
+                        <span
+                          className="wheel-label"
+                          key={slice.placeId}
+                          title={slice.name}
+                          style={{
+                            color: slice.ink,
+                            fontSize:
+                              slice.probability < 0.05
+                                ? `clamp(10px, ${Math.max(1.8, slice.probability * 75)}cqw, 22px)`
+                                : undefined,
+                            transform: `translate(-50%, -50%) rotate(${slice.mid}deg) translateY(-30cqw) rotate(${leftSide ? 90 : -90}deg)`,
+                          }}
+                        >
                           <span
-                            className="wheel-label"
-                            key={option.placeId}
-                            title={option.name}
-                            style={{
-                              fontSize:
-                                option.probability < 0.05
-                                  ? `clamp(10px, ${Math.max(1.8, option.probability * 80)}cqw, 24px)`
-                                  : undefined,
-                              transform: `rotate(${(wheelOptions.slice(0, index).reduce((sum, item) => sum + item.probability, 0) + option.probability / 2) * 360}deg) translateY(-28cqw) rotate(-90deg)`,
-                            }}
+                            className="wheel-label-name"
+                            title={`${slice.name} · ${slice.chance}`}
                           >
-                            {option.name.length > 14
-                              ? `${option.name.slice(0, 13)}…`
-                              : option.name}
+                            {slice.name}
                           </span>
-                        ))
-                      : null}
+                          {slice.probability >= 0.075 && (
+                            <span
+                              className={`wheel-label-chance${slice.probability < 0.11 ? ' wheel-label-chance-compact' : ''}`}
+                            >
+                              {slice.chance}
+                            </span>
+                          )}
+                        </span>
+                      )
+                    })}
                   </div>
                   <button
                     type="button"
@@ -2211,163 +2331,37 @@ export default function Home() {
                 )}
               </div>
             </div>
-            <div className="wheel-status">
-              <Readiness />
-              {pollingError && (
-                <p className="refresh-error" role="status" aria-live="polite">
-                  {pollingError}
-                </p>
-              )}
-            </div>
+            {pollingError && (
+              <p className="refresh-error" role="status" aria-live="polite">
+                {pollingError}
+              </p>
+            )}
           </section>
 
           <section
             className="play-grid"
             aria-label="Lunch wheel and member controls"
           >
-            <div className="panel roster-panel">
-              <div className="section-heading">
-                <div>
-                  <p className="eyebrow">01 / YOUR SEAT AT THE TABLE</p>
-                </div>
-                <span className="mini-icon">↗</span>
-              </div>
-              <div className="member-status">
-                <div>
-                  <span className="status-label">YOU ARE</span>
-                  <strong>{currentName ?? 'No one yet'}</strong>
-                </div>
-                <div className="balance">
-                  <span className="status-label">YOUR TOKENS</span>
-                  <strong>
-                    {wallet?.balance ?? '—'} <span>✳</span>
-                  </strong>
-                </div>
-              </div>
-              {displayedAttendance?.checkedIn && (
-                <p
-                  ref={checkInConfirmation}
-                  tabIndex={-1}
-                  className="check-in-confirmation"
-                  data-testid="check-in-confirmation"
-                  role="status"
-                  aria-live="polite"
-                >
-                  Checked in for today.
-                </p>
-              )}
-              {!canCheckIn && !displayedAttendance?.checkedIn && (
-                <p className="check-in-help" id="check-in-help">
-                  {!displayedDrawId
-                    ? 'Check in after today’s draw to earn tokens.'
-                    : !displayedAttendance
-                      ? 'Checking whether check-in is available…'
-                      : 'Check-in has closed for this draw.'}
-                </p>
-              )}
-              <div className="button-row">
-                <button
-                  type="button"
-                  className="button button-yellow"
-                  data-testid="check-in"
-                  aria-describedby={
-                    !canCheckIn && !displayedAttendance?.checkedIn
-                      ? 'check-in-help'
-                      : undefined
-                  }
-                  aria-haspopup="dialog"
-                  disabled={busy || !participantId || !canCheckIn}
-                  onClick={(event) => {
-                    const result = today?.result
-                    if (!result) return
-                    if (checkInConfirmed.current) {
-                      checkInConfirmed.current = false
-                      if (checkInSubmitting.current) return
-                      checkInSubmitting.current = true
-                      void mutate(
-                        '/attendance',
-                        { drawId: result.id },
-                        `Check-in complete — ${currentEconomy.attendanceReward} tokens added.`,
-                      )
-                        .then((confirmed) => {
-                          if (confirmed) {
-                            setCheckInConfirmOpen(false)
-                            window.setTimeout(
-                              () => checkInConfirmation.current?.focus(),
-                              0,
-                            )
-                          }
-                        })
-                        .finally(() => {
-                          checkInSubmitting.current = false
-                        })
-                      return
-                    }
-                    setError('')
-                    checkInTrigger.current = event.currentTarget
-                    setCheckInConfirmOpen(true)
-                  }}
-                >
-                  {displayedAttendance?.checkedIn ? (
-                    'Checked in'
-                  ) : (
-                    <>
-                      Check in <span>+{currentEconomy.attendanceReward} ✳</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="button button-light"
-                  disabled={
-                    pushBusy ||
-                    !participantId ||
-                    (!pushOn && (!pushConfigLoaded || !pushPublicKey)) ||
-                    (!pushOn &&
-                      (typeof window === 'undefined' ||
-                        !('Notification' in window) ||
-                        !('serviceWorker' in navigator) ||
-                        !('PushManager' in window)))
-                  }
-                  onClick={() =>
-                    pushOn ? void disablePush() : void togglePush()
-                  }
-                  data-testid="push-opt-in"
-                >
-                  {pushBusy
-                    ? 'Updating alerts…'
-                    : pushOn
-                      ? 'Turn alerts off'
-                      : 'Get lunch and token alerts'}
-                </button>
-              </div>
-              {pushConfigLoaded && !pushPublicKey && !pushOn && (
-                <p className="check-in-pledge">
-                  Lunch and token alerts are not configured yet.
-                </p>
-              )}
-              <TokenTransfer
-                key={participantId}
-                participantId={participantId}
-                participants={participants}
-                balance={wallet?.balance ?? 0}
-                busy={busy}
-                onSend={(body, message) => mutate('/transfers', body, message)}
-              />
-            </div>
-
             <section
               className="panel betting-card"
+              id="betting-controls"
               aria-labelledby="betting-heading"
             >
               <div className="section-heading">
                 <div>
-                  <p className="eyebrow">YOUR TOKENS, YOUR CALL</p>
                   <h2 id="betting-heading">Bet on lunch</h2>
                 </div>
-                <span className="betting-mark" aria-hidden="true">
-                  ✳
-                </span>
+                {currentBets && (
+                  <span
+                    className={`bet-market-state${betWindowOpen ? ' is-open' : ''}`}
+                  >
+                    {betWindowOpen
+                      ? 'Open'
+                      : wheelActivityPaused
+                        ? 'Paused'
+                        : 'Closed'}
+                  </span>
+                )}
               </div>
               {!currentBets ? (
                 <p className="empty-note" role={betError ? 'alert' : 'status'}>
@@ -2457,8 +2451,12 @@ export default function Home() {
                         >
                           <option value="">Choose a place</option>
                           {(today?.odds ?? []).map((option) => (
-                            <option key={option.placeId} value={option.placeId}>
-                              {option.name}
+                            <option
+                              key={option.placeId}
+                              value={option.placeId}
+                              disabled={option.probability <= 0}
+                            >
+                              {option.name} · {wheelChance(option.probability)}
                             </option>
                           ))}
                         </select>
@@ -2470,7 +2468,7 @@ export default function Home() {
                             id="bet-stake"
                             type="number"
                             min="1"
-                            max={Math.min(2147483647, betDraftBalance)}
+                            max={betDraftBalance}
                             step="1"
                             inputMode="numeric"
                             value={betStakeDraft}
@@ -2485,20 +2483,55 @@ export default function Home() {
                         </span>
                       </label>
                       <p className="bet-balance-help" id="bet-balance-help">
-                        Available: {wallet?.balance ?? '—'} tokens
+                        Available to spend: {wallet?.balance ?? '—'} tokens
                         {editedBet
-                          ? ` · ${editedBet.stake} reserved on this bet`
+                          ? ` · ${editedBet.stake} already reserved on this bet`
                           : currentBets.bets.length > 0
-                            ? ` · ${currentBets.bets.length} bet${currentBets.bets.length === 1 ? '' : 's'} reserved`
+                            ? ` · ${currentBets.bets.reduce((total, bet) => total + bet.stake, 0).toLocaleString()} reserved across ${currentBets.bets.length} bet${currentBets.bets.length === 1 ? '' : 's'}`
                             : ''}
                       </p>
+                      <fieldset
+                        className="bet-stake-presets"
+                        disabled={betBusy || !betWindowOpen}
+                      >
+                        <legend>Quick stake</legend>
+                        {[1, 5, 10].map((amount) => (
+                          <button
+                            key={amount}
+                            className="bet-stake-preset"
+                            type="button"
+                            disabled={amount > betDraftBalance}
+                            aria-pressed={Number(betStakeDraft) === amount}
+                            onClick={() => {
+                              betDraftDirty.current = true
+                              setBetStakeDraft(String(amount))
+                            }}
+                          >
+                            {amount}
+                          </button>
+                        ))}
+                        <button
+                          className="bet-stake-preset"
+                          type="button"
+                          disabled={betDraftBalance < 1}
+                          aria-pressed={
+                            Number(betStakeDraft) === betDraftBalance
+                          }
+                          onClick={() => {
+                            betDraftDirty.current = true
+                            setBetStakeDraft(String(betDraftBalance))
+                          }}
+                        >
+                          Max
+                        </button>
+                      </fieldset>
                       {(() => {
                         const probability = today?.odds.find(
                           (option) => option.placeId === betPlaceDraft,
                         )?.probability
+                        if (probability === undefined) return null
                         const stake = Number(betStakeDraft)
                         const gross =
-                          probability !== undefined &&
                           probability > 0 &&
                           Number.isSafeInteger(stake) &&
                           stake > 0
@@ -2510,15 +2543,11 @@ export default function Home() {
                         return (
                           <div className="bet-estimate" aria-live="polite">
                             <div>
-                              <span>Odds</span>
-                              <strong>
-                                {probability === undefined
-                                  ? '—'
-                                  : approximateOdds(probability)}
-                              </strong>
+                              <span>Chance</span>
+                              <strong>{wheelChance(probability)}</strong>
                             </div>
                             <div>
-                              <span>Est. return if it wins</span>
+                              <span>Return if won</span>
                               <strong>
                                 {gross === null
                                   ? '—'
@@ -2526,7 +2555,7 @@ export default function Home() {
                               </strong>
                             </div>
                             <div>
-                              <span>Est. net gain</span>
+                              <span>Net gain</span>
                               <strong>
                                 {gross === null
                                   ? '—'
@@ -2589,20 +2618,144 @@ export default function Home() {
                   {betNotice}
                 </p>
               )}
-              {currentBets?.maxBetsPerPlayer === 1 && currentBets.bet && (
-                <p className="current-bet-note">
-                  Current bet:{' '}
-                  <strong>
-                    {currentBets.bet.stake} tokens on{' '}
-                    {currentBets.bet.placeName}
-                  </strong>
+              {currentBets && betPlaceDraft && (
+                <p className="bet-estimate-note">
+                  The return includes your stake. Payouts use the odds at the
+                  draw.
                 </p>
               )}
             </section>
 
+            <div className="panel roster-panel" id="member-controls">
+              <div className="section-heading">
+                <h2>Your seat</h2>
+              </div>
+              <div className="member-status">
+                <div>
+                  <span className="status-label">YOU ARE</span>
+                  <strong>{currentName ?? 'No one yet'}</strong>
+                </div>
+                <div className="balance">
+                  <span className="status-label">YOUR TOKENS</span>
+                  <strong>
+                    {wallet?.balance ?? '—'} <span>✳</span>
+                  </strong>
+                </div>
+              </div>
+              {displayedAttendance?.checkedIn && (
+                <p
+                  ref={checkInConfirmation}
+                  tabIndex={-1}
+                  className="check-in-confirmation"
+                  data-testid="check-in-confirmation"
+                  role="status"
+                  aria-live="polite"
+                >
+                  Checked in for {attendanceWinner?.placeName ?? 'this lunch'}.
+                </p>
+              )}
+              {!displayedAttendance?.checkedIn && (
+                <p className="check-in-help" id="check-in-help">
+                  {liveReveal ? (
+                    'Check-in opens after the result.'
+                  ) : attendanceWinner && displayedAttendance?.open ? (
+                    <>
+                      Check in for <strong>{attendanceWinner.placeName}</strong>{' '}
+                      · {calendarDateLabel(attendanceWinner.localDate)}.{' '}
+                      {displayedAttendance.closesAt && (
+                        <>
+                          Closes{' '}
+                          {new Intl.DateTimeFormat('en-GB', {
+                            weekday: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            timeZone: today?.schedule.timezone,
+                            timeZoneName: 'short',
+                          }).format(new Date(displayedAttendance.closesAt))}
+                          .
+                        </>
+                      )}
+                    </>
+                  ) : !displayedAttendance ? (
+                    'Checking attendance…'
+                  ) : displayedDrawId ? (
+                    'Check-in closed when betting closed for the next spin.'
+                  ) : (
+                    'Check in after the first draw to earn tokens.'
+                  )}
+                </p>
+              )}
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button button-yellow"
+                  data-testid="check-in"
+                  aria-describedby={
+                    !displayedAttendance?.checkedIn
+                      ? 'check-in-help'
+                      : undefined
+                  }
+                  aria-haspopup="dialog"
+                  disabled={busy || !participantId || !canCheckIn}
+                  onClick={(event) => {
+                    if (!displayedDrawId) return
+                    setError('')
+                    checkInTrigger.current = event.currentTarget
+                    setCheckInTarget(displayedDrawId)
+                  }}
+                >
+                  {displayedAttendance?.checkedIn ? (
+                    'Checked in'
+                  ) : (
+                    <>
+                      Check in <span>+{currentEconomy.attendanceReward} ✳</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="button button-light"
+                  disabled={
+                    pushBusy ||
+                    !participantId ||
+                    (!pushOn && (!pushConfigLoaded || !pushPublicKey)) ||
+                    (!pushOn &&
+                      (typeof window === 'undefined' ||
+                        !('Notification' in window) ||
+                        !('serviceWorker' in navigator) ||
+                        !('PushManager' in window)))
+                  }
+                  onClick={() =>
+                    pushOn ? void disablePush() : void togglePush()
+                  }
+                  data-testid="push-opt-in"
+                >
+                  {pushBusy
+                    ? 'Updating alerts…'
+                    : pushOn
+                      ? 'Turn alerts off'
+                      : 'Get lunch and token alerts'}
+                </button>
+              </div>
+              {pushConfigLoaded && !pushPublicKey && !pushOn && (
+                <p className="check-in-pledge">
+                  Lunch and token alerts are not configured yet.
+                </p>
+              )}
+              <TokenTransfer
+                key={participantId}
+                participantId={participantId}
+                participants={participants}
+                balance={wallet?.balance ?? 0}
+                busy={busy}
+                onSend={(body, message) => mutate('/transfers', body, message)}
+              />
+            </div>
+
             <RestaurantSidebar
               participantId={participantId}
               odds={odds}
+              colorByPlace={colorByPlace}
               checkIns={today?.restaurantCheckIns ?? []}
               positions={currentInfluence?.places ?? []}
               window={currentInfluence?.window ?? null}
@@ -2636,12 +2789,13 @@ export default function Home() {
                 )
               }
             />
-            <div className="panel token-activity-panel">
+            <div className="panel token-activity-panel" id="token-activity">
               <div className="ledger">
                 <div className="ledger-heading">
-                  <h3>Recent token activity</h3>
-                  {wallet &&
-                  combineInfluenceEntries(wallet.ledger).length > 5 ? (
+                  <div>
+                    <h2>Token activity</h2>
+                  </div>
+                  {wallet && wallet.ledger.length > recentLedger.length && (
                     <button
                       type="button"
                       className="ledger-toggle"
@@ -2651,15 +2805,41 @@ export default function Home() {
                     >
                       {showAllLedger ? 'Show recent' : 'Show all'}
                     </button>
-                  ) : (
-                    <span>YOUR WALLET</span>
                   )}
                 </div>
+                <dl className="wallet-summary" aria-label="Wallet totals">
+                  <div>
+                    <dt>Available to spend</dt>
+                    <dd>
+                      {wallet
+                        ? `${wallet.balance.toLocaleString()} tokens`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Reserved in open bets</dt>
+                    <dd>
+                      {wallet
+                        ? `${(wallet.bets ?? [])
+                            .filter((bet) => bet.status === 'open')
+                            .reduce((total, bet) => total + bet.stake, 0)
+                            .toLocaleString()} tokens`
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>In boosts and reductions</dt>
+                    <dd>
+                      {wallet?.reservedInfluence !== undefined
+                        ? `${wallet.reservedInfluence.toLocaleString()} tokens`
+                        : '—'}
+                    </dd>
+                  </div>
+                </dl>
                 {wallet?.ledger.length ? (
                   <div id="token-ledger">
-                    {combineInfluenceEntries(wallet.ledger)
-                      .slice(0, showAllLedger ? undefined : 5)
-                      .map((entry) => (
+                    {(showAllLedger ? wallet.ledger : recentLedger).map(
+                      (entry) => (
                         <div className="ledger-row" key={entry.id}>
                           <TokenEntryDescription entry={entry} />
                           <span className="ledger-date">
@@ -2675,7 +2855,8 @@ export default function Home() {
                             {moneyLabel(entry.delta)}
                           </strong>
                         </div>
-                      ))}
+                      ),
+                    )}
                   </div>
                 ) : (
                   <p className="empty-note">
@@ -2689,25 +2870,6 @@ export default function Home() {
                 currentParticipantId={participantId}
                 timezone={today?.schedule.timezone ?? 'UTC'}
               />
-              {currentBets?.recent.length ? (
-                <section
-                  className="bet-history"
-                  aria-label="Recent bet activity"
-                >
-                  <h3>Recent bets</h3>
-                  {currentBets.recent.map((bet) => (
-                    <div className="bet-history-row" key={bet.id}>
-                      <span>
-                        <strong>{bet.placeName}</strong>
-                        <small>
-                          {bet.localDate} · {bet.stake} tokens · {bet.status}
-                        </small>
-                      </span>
-                      <b>{bet.payout === null ? '—' : `+${bet.payout} ✳`}</b>
-                    </div>
-                  ))}
-                </section>
-              ) : null}
             </div>
           </section>
         </>
@@ -3287,6 +3449,9 @@ export default function Home() {
                                     {detail && (
                                       <PlaceActionControls
                                         place={detail}
+                                        automaticColor={colorByPlace.get(
+                                          detail.id,
+                                        )}
                                         busy={busy}
                                         onRename={() => {
                                           setEditingPlaceId(detail.id)
@@ -4044,13 +4209,19 @@ export default function Home() {
         </span>
         <Link href="/api/v1/health">Service health ↗</Link>
       </footer>
-      {checkInConfirmOpen && (
+      {checkInTarget && checkInTarget === displayedDrawId && (
         <ConfirmationDialog
           labelledBy="check-in-heading"
           describedBy="check-in-pledge"
           onDismiss={closeCheckInDialog}
         >
           <h2 id="check-in-heading">Swear your pledge to the Wheel</h2>
+          {attendanceWinner && (
+            <p>
+              {attendanceWinner.placeName} ·{' '}
+              {calendarDateLabel(attendanceWinner.localDate)}
+            </p>
+          )}
           <p id="check-in-pledge" data-testid="check-in-pledge">
             {today?.preferences.checkInPledge ??
               defaultGamePreferences.checkInPledge}
@@ -4072,10 +4243,26 @@ export default function Home() {
               className="button button-yellow"
               type="button"
               disabled={busy || !canCheckIn}
-              onClick={() => {
-                if (busy || !canCheckIn) return
-                checkInConfirmed.current = true
-                checkInTrigger.current?.click()
+              onClick={async () => {
+                if (busy || !canCheckIn || checkInSubmitting.current) return
+                checkInSubmitting.current = true
+                try {
+                  if (
+                    await mutate(
+                      '/attendance',
+                      { drawId: checkInTarget },
+                      'Check-in complete.',
+                    )
+                  ) {
+                    setCheckInTarget(null)
+                    window.setTimeout(
+                      () => checkInConfirmation.current?.focus(),
+                      0,
+                    )
+                  }
+                } finally {
+                  checkInSubmitting.current = false
+                }
               }}
             >
               {busy ? 'Taking the oath…' : 'I swear it'}

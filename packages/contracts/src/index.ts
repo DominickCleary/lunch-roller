@@ -83,6 +83,9 @@ export const defaultEconomySettings: EconomySettings = {
 }
 export const attendanceStatus = z.object({
   drawId: id.nullable(),
+  placeName: name.optional(),
+  localDate: z.iso.date().optional(),
+  closesAt: z.iso.datetime().optional(),
   checkedIn: z.boolean(),
   open: z.boolean(),
 })
@@ -151,12 +154,14 @@ export const suggestionVoteRequest = z.object({
 export const suggestionStatusRequest = z.object({
   status: z.enum(['approved', 'denied']),
 })
+export const wheelColor = z.string().regex(/^#[0-9a-f]{6}$/i)
 export const place = z.object({
   id,
   name,
   active: z.boolean(),
   logWeight: z.number().finite(),
   healthLevel: healthLevel.default('balanced'),
+  wheelColor: wheelColor.nullable().optional(),
 })
 export const createParticipant = z.object({ name })
 export const updateParticipant = z.object({
@@ -168,6 +173,7 @@ export const createPlace = z.object({
   healthLevel: healthLevel.default('balanced'),
 })
 export const updatePlace = z.object({
+  wheelColor: wheelColor.nullable().optional(),
   healthLevel: healthLevel.optional(),
   name: name.optional(),
   active: z.boolean().optional(),
@@ -204,7 +210,7 @@ export const defaultSchedule = {
   weekdays: [1, 2, 3, 4, 5],
 } satisfies z.infer<typeof schedule>
 export const wheelAnimation = z.object({
-  version: z.literal(1),
+  version: z.union([z.literal(1), z.literal(2)]),
   rotation: z.number().finite().min(0).lt(360),
   turns: z.number().int().min(1).max(40),
   durationMs: z.number().int().min(1000).max(60000),
@@ -225,6 +231,9 @@ export const draw = z.object({
       placeId: id,
       name,
       logWeight: z.number().finite(),
+      postDrawProbability: z.number().min(0).max(1).optional(),
+      removedAfterDraw: z.boolean().optional(),
+      wheelColor: wheelColor.nullable().optional(),
       probability: z.number().min(0).max(1),
       healthLevel: healthLevel.optional(),
     }),
@@ -232,6 +241,7 @@ export const draw = z.object({
 })
 export const todayResponse = z.object({
   serverTime: z.iso.datetime().optional(),
+  serverSentAt: z.iso.datetime().optional(),
   localDate: z.iso.date(),
   schedule,
   preferences: gamePreferences,
@@ -256,6 +266,7 @@ export const todayResponse = z.object({
     z.object({
       placeId: id,
       name,
+      wheelColor: wheelColor.nullable().optional(),
       probability: z.number().min(0).max(1),
       healthLevel: healthLevel.optional(),
     }),
@@ -271,6 +282,9 @@ export const tokenActivityEntry = z.object({
   placeName: name.nullable().default(null),
   betId: id.nullable().default(null),
   betLocalDate: z.iso.date().nullable().default(null),
+  attendanceLocalDate: z.iso.date().nullable().optional(),
+  attendancePlaceId: id.nullable().optional(),
+  attendancePlaceName: name.nullable().optional(),
   influenceLocalDate: z.iso.date().nullable().optional(),
   inferredDrawLocalDate: z.iso.date().optional(),
   transferId: id.nullable().optional(),
@@ -300,6 +314,7 @@ export const betView = z.object({
   settledAt: z.iso.datetime().nullable(),
 })
 export const walletResponse = z.object({
+  reservedInfluence: z.number().int().nonnegative().optional(),
   balance: z.number().int().nonnegative(),
   ledger: z.array(tokenActivityEntry),
   bets: z.array(betView).default([]),
@@ -365,6 +380,59 @@ export const dailyActivityResponse = z.object({
     }),
   ),
   positions: z.array(drawInfluencePosition).optional(),
+  draws: z
+    .array(
+      z.object({
+        id,
+        localDate: z.iso.date(),
+        timezone: z.string(),
+        placeId: id,
+        placeName: name,
+        drawnAt: z.iso.datetime(),
+        snapshot: z.array(
+          z.object({
+            placeId: id,
+            name,
+            probability: z.number().min(0).max(1),
+            postDrawProbability: z.number().min(0).max(1).optional(),
+            removedAfterDraw: z.boolean().optional(),
+          }),
+        ),
+      }),
+    )
+    .optional(),
+  betActions: z
+    .array(
+      z.object({
+        id,
+        participantId: id,
+        participantName: name,
+        createdAt: z.iso.datetime(),
+        action: z.enum([
+          'placed',
+          'updated',
+          'won',
+          'lost',
+          'cancelled',
+          'refunded',
+        ]),
+        bet: betView,
+      }),
+    )
+    .optional(),
+  wheelEvents: z
+    .array(
+      z.object({
+        id,
+        kind: z.string(),
+        drawLocalDate: z.iso.date(),
+        createdAt: z.iso.datetime(),
+        placeId: id.nullable(),
+        placeName: name.nullable(),
+        description: z.string(),
+      }),
+    )
+    .optional(),
   healthBonuses: z
     .array(
       z.object({

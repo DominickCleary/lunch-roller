@@ -164,6 +164,11 @@ test('holds restaurant order for two seconds after changing influence', async ({
     const initialChance = await getChance()
     await row.getByRole('button', { name: `Boost ${placeName}` }).click()
     await expect(row.locator('.influence-net-value')).toHaveText('+1')
+    await expect(
+      page
+        .locator('.wallet-summary > div')
+        .filter({ hasText: 'In boosts and reductions' }),
+    ).toContainText('5 tokens')
     await expect.poll(getChance).toBeGreaterThan(initialChance)
     await expect.poll(getOrder).toEqual(initialOrder)
 
@@ -352,6 +357,16 @@ test('edits persisted influence from the odds list without changing selected ide
     )
     await expect(page.locator('.balance')).toContainText('65')
     await expect(combinedBoost.filter({ hasText: '-35 tokens' })).toHaveCount(1)
+    await page
+      .locator('.token-activity-panel')
+      .getByRole('button', { name: 'Show all', exact: true })
+      .click()
+    await expect(
+      page
+        .locator('#token-ledger .ledger-row:nth-child(-n + 7)')
+        .filter({ hasText: placeName })
+        .filter({ hasText: '-5 tokens' }),
+    ).toHaveCount(7)
   } finally {
     releaseStaleWallet.resolve()
     releaseLaterWallets.resolve()

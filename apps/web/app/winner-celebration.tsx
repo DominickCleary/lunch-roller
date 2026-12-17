@@ -1,6 +1,8 @@
 'use client'
 
 import { type CSSProperties, useEffect, useRef } from 'react'
+import { paintWinnerImage, type Winner } from '../lib/winner-image'
+import { CopyWinner } from './copy-winner'
 import './winner-celebration.css'
 
 const colours = ['#e7ce8c', '#a33832', '#d7d4c8', '#9c8049', '#737f86']
@@ -9,10 +11,14 @@ export function WinnerCelebration({
   winner,
   onClose,
 }: {
-  winner: string
+  winner: Winner
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const artwork = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    if (artwork.current) paintWinnerImage(artwork.current, winner)
+  }, [winner])
   useEffect(() => {
     const element = dialog.current
     element?.showModal()
@@ -50,29 +56,28 @@ export function WinnerCelebration({
         ))}
       </div>
       <div className="winner-card">
-        <span className="winner-spark" aria-hidden="true">
-          <svg
-            aria-hidden="true"
-            width="44"
-            height="44"
-            viewBox="0 0 48 48"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-          >
-            <circle cx="24" cy="24" r="17" />
-            <circle cx="24" cy="24" r="5" />
-            <path d="M24 2v17m0 10v17M2 24h17m10 0h17M8 8l12 12m8 8 12 12M8 40l12-12m8-8L40 8" />
-          </svg>
-        </span>
-        <p className="winner-eyebrow">The lunch decree</p>
-        <h2 id="winner-heading">The Wheel has spoken</h2>
-        <p id="winner-verdict" className="winner-verdict">
-          <strong>{winner}</strong> <span>has been chosen.</span>
+        <h2 id="winner-heading" className="visually-hidden">
+          The Wheel has spoken
+        </h2>
+        <p id="winner-verdict" className="visually-hidden">
+          {winner.placeName} has been chosen.
         </p>
-        <button type="button" className="button button-dark" onClick={onClose}>
-          Praise the Wheel
-        </button>
+        <canvas
+          role="img"
+          aria-label={`Lunch winner for ${winner.localDate}: ${winner.placeName}`}
+          ref={artwork}
+          className="winner-artwork"
+        />
+        <div className="winner-actions">
+          <button
+            type="button"
+            className="button button-dark"
+            onClick={onClose}
+          >
+            Praise the Wheel
+          </button>
+          <CopyWinner winner={winner} />
+        </div>
       </div>
     </dialog>
   )

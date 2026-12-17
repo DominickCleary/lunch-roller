@@ -1,4 +1,6 @@
 .daily-activity {
+  display: flex;
+  flex-direction: column;
   width: min(100%, 1200px);
   min-width: 0;
   margin: 0 auto;
@@ -85,6 +87,35 @@
   outline: 2px solid var(--accent-bright, var(--accent));
   outline-offset: 2px;
 }
+.activity-scope-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+}
+.activity-scope-switch button {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.activity-scope-switch button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text-strong);
+  box-shadow: var(--panel-shadow, 0 1px 3px #1018201a);
+}
+.activity-scope-switch button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .activity-error {
   display: flex;
   align-items: center;
@@ -153,6 +184,115 @@
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.4;
+}
+.activity-breakdown {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.activity-breakdown li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.activity-breakdown strong {
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+.activity-money-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.activity-money-summary article {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-soft);
+}
+.activity-money-summary span {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.activity-money-summary strong {
+  color: var(--text-strong);
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.activity-money-summary strong.positive {
+  color: var(--success, #3e8058);
+}
+.activity-money-summary strong.negative {
+  color: var(--danger, #a94943);
+}
+.activity-draw-result .activity-panel-heading {
+  margin-bottom: 0;
+}
+.activity-draw-result .activity-panel-heading p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.draw-result-chance {
+  color: var(--accent-bright, var(--accent));
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.draw-result-chance span {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.bet-action-list {
+  display: grid;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.bet-action-list li {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(100px, 0.7fr) minmax(
+      110px,
+      0.8fr
+    ) minmax(120px, 1fr) auto;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.bet-action-list time {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bet-action-list strong,
+.bet-action-list b {
+  color: var(--text-strong);
+}
+.bet-action-list b {
+  text-align: right;
+  white-space: nowrap;
 }
 .activity-dashboard-grid {
   display: grid;
@@ -382,8 +522,7 @@
   font-size: 10px;
   line-height: 1.5;
 }
-.activity-trend-legend,
-.restaurant-chart-legend {
+.activity-trend-legend {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
@@ -391,14 +530,12 @@
   color: var(--text-secondary);
   font-size: 10px;
 }
-.activity-trend-legend span,
-.restaurant-chart-legend span {
+.activity-trend-legend span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.activity-trend-legend i,
-.restaurant-chart-legend i {
+.activity-trend-legend i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -409,63 +546,15 @@
 .legend-reduce {
   background: var(--danger);
 }
-.restaurant-chart {
-  display: grid;
-  gap: 12px;
-  padding-top: 3px;
-}
-.restaurant-chart-row {
-  display: grid;
-  grid-template-columns: minmax(76px, 0.8fr) minmax(60px, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-}
-.restaurant-chart-name {
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.restaurant-bars {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  min-width: 50px;
-}
-.restaurant-bar {
-  display: block;
-  min-width: 0;
-  height: 6px;
-  border-radius: 99px;
-}
-.restaurant-bar-boost {
-  background: var(--success);
-}
-.restaurant-bar-reduce {
-  background: var(--danger);
-}
-.restaurant-values {
-  color: var(--text-muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.matrix-scroll,
 .activity-table-scroll {
   min-width: 0;
   overflow-x: auto;
 }
-.coalition-matrix,
 .bet-board {
   width: 100%;
   border-collapse: collapse;
   font-size: 11px;
 }
-.coalition-matrix th,
-.coalition-matrix td,
 .bet-board th,
 .bet-board td {
   padding: 8px 9px;
@@ -473,7 +562,6 @@
   text-align: left;
   vertical-align: middle;
 }
-.coalition-matrix thead th,
 .bet-board thead th {
   border-top: 1px solid var(--line);
   border-bottom-color: var(--line-strong);
@@ -481,38 +569,6 @@
   color: var(--text-muted);
   font-size: 10px;
   font-weight: 700;
-}
-.coalition-matrix thead th {
-  max-width: 145px;
-}
-.coalition-matrix tbody th {
-  min-width: 120px;
-  color: var(--text-strong);
-  font-weight: 700;
-}
-.coalition-matrix td {
-  min-width: 90px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.matrix-boost {
-  color: var(--success);
-  font-weight: 700;
-}
-.matrix-reduce {
-  margin-left: 7px;
-  color: var(--danger);
-  font-weight: 700;
-}
-:root[data-theme="dark"] .matrix-boost {
-  color: var(--success);
-}
-:root[data-theme="dark"] .matrix-reduce {
-  color: var(--danger);
-}
-.matrix-none {
-  color: var(--text-muted);
 }
 .bet-board td {
   color: var(--text-secondary);
@@ -646,6 +702,13 @@
   .activity-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .bet-action-list li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bet-action-list time,
+  .bet-action-list span:nth-of-type(1) {
+    grid-column: 1 / -1;
+  }
 }
 @media (max-width: 560px) {
   .daily-activity {
@@ -686,6 +749,19 @@
   .activity-summary {
     gap: 7px;
   }
+  .activity-breakdown {
+    gap: 5px;
+  }
+  .activity-breakdown li {
+    padding: 6px 8px;
+  }
+  .activity-money-summary {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .activity-money-summary article {
+    padding: 9px 11px;
+  }
   .activity-summary article {
     padding: 11px 10px;
   }
@@ -709,12 +785,5 @@
   .activity-timeline li > strong {
     grid-column: 3;
     grid-row: 1 / span 2;
-  }
-  .restaurant-chart-row {
-    grid-template-columns: minmax(68px, 0.8fr) minmax(50px, 1fr) auto;
-    gap: 6px;
-  }
-  .restaurant-values {
-    font-size: 9px;
   }
 }

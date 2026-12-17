@@ -122,10 +122,19 @@ test.afterAll(async () => {
 })
 
 function gradientEnds(gradient: string): number[] {
-  const stops = [...gradient.matchAll(/([\d.]+)deg/g)].map((match) =>
-    Number(match[1]),
-  )
-  return stops.filter((_stop, index) => index % 2 === 1)
+  // CSSOM may expand a two-position stop into two stops of the same colour.
+  const ranges: { color: string; end: number }[] = []
+  for (const match of gradient.matchAll(
+    /(rgb\([^)]*\)) ([\d.]+)deg(?: ([\d.]+)deg)?/g,
+  )) {
+    const color = match[1]!
+    const end = Number(match[3] ?? match[2])
+    if (ranges.at(-1)?.color === color) ranges[ranges.length - 1]!.end = end
+    else ranges.push({ color, end })
+  }
+  return ranges
+    .filter((range) => range.color !== 'rgb(50, 56, 58)')
+    .map((range) => range.end)
 }
 
 async function wheelGradient(page: Page): Promise<string> {
@@ -418,4 +427,68 @@ test('keeps live slices updated with the current winner under the arrow and repl
     nextDate,
   )
   await expectLiveWheel(page, afterRestore.odds)
+})
+
+test('copies the same winning restaurant artwork from the dialog and status after reload', async ({
+  page,
+  context,
+}) => {
+  if (!fixtureDraw) throw new Error('Missing draw fixture')
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(
+    (id) => localStorage.setItem('lunch-roller.participant-id', id),
+    fixturePerson.id,
+  )
+  await page.route('**/api/v1/today', async (route) =>
+    route.fulfill({
+      json: await game.today(new Date(`${fixtureDate}T15:00:00Z`)),
+    }),
+  )
+  await page.goto('/')
+  await page.getByRole('button', { name: "Replay today's result" }).click()
+  const dialog = page.getByRole('dialog', { name: 'The Wheel has spoken' })
+  await expect(dialog).toBeVisible()
+  const artwork = await dialog
+    .locator('canvas')
+    .evaluate((canvas) => canvas.toDataURL())
+  const clipboardMatches = () =>
+    page.evaluate(async (expected) => {
+      const [item] = await navigator.clipboard.read()
+      const png = await item.getType('image/png')
+      const bitmap = await createImageBitmap(png)
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      canvas.getContext('2d')!.drawImage(bitmap, 0, 0)
+      bitmap.close()
+      return canvas.width === 840 && canvas.toDataURL() === expected
+    }, artwork)
+  await dialog.getByRole('button', { name: 'Copy winner image' }).click()
+  await expect(dialog.getByRole('status')).toHaveText('Winner image copied.')
+  expect(await clipboardMatches()).toBe(true)
+  await page.reload()
+  const status = page.getByRole('group', { name: 'Winning restaurant' })
+  await expect(status).toContainText(fixtureDraw.placeName)
+  const copy = status.getByRole('button', { name: 'Copy winner image' })
+  await copy.click()
+  await expect(status.getByRole('status')).toHaveText('Winner image copied.')
+  expect(await clipboardMatches()).toBe(true)
+
+  await page.evaluate(() =>
+    Object.defineProperty(navigator.clipboard, 'write', {
+      value: async () => {
+        throw new DOMException('Denied', 'NotAllowedError')
+      },
+    }),
+  )
+  await copy.click()
+  await expect(status.getByRole('status')).toContainText(
+    'Clipboard unavailable',
+  )
+  const download = page.waitForEvent('download')
+  await status.getByRole('button', { name: 'Download image' }).click()
+  expect((await download).suggestedFilename()).toBe(
+    `lunch-winner-${fixtureDate}.png`,
+  )
 })

@@ -10,7 +10,6 @@ import { useEffect, useMemo, useState } from 'react'
 import './daily-activity.css'
 import { approximateOdds } from '../lib/odds'
 import { DrawPositions } from './draw-positions'
-import { HealthBonusSummary } from './health-label'
 
 type ActivityResult = {
   key: string
@@ -216,12 +215,127 @@ export function TokenOverview({ participantId }: { participantId: string }) {
 type ActionEntry = DailyActivityResponse['entries'][number]
 const emptyEntries: ActionEntry[] = []
 
-function combineTimelineEntries(entries: ActionEntry[]) {
-  const groups: { entry: ActionEntry; count: number; oldestAt: string }[] = []
-  for (const entry of entries) {
+type FeedEvent =
+  | {
+      id: string
+      type: 'token'
+      createdAt: string
+      entry: ActionEntry
+      count: number
+      oldestAt: string
+      placeId: string | null
+      placeName: string | null
+    }
+  | {
+      id: string
+      type: 'draw'
+      createdAt: string
+      draw: NonNullable<DailyActivityResponse['draws']>[number]
+      placeId: string
+      placeName: string
+    }
+  | {
+      id: string
+      type: 'bet'
+      createdAt: string
+      action: NonNullable<DailyActivityResponse['betActions']>[number]
+      ledger: ActionEntry | null
+      placeId: string
+      placeName: string
+    }
+  | {
+      id: string
+      type: 'health'
+      createdAt: string
+      bonus: NonNullable<DailyActivityResponse['healthBonuses']>[number]
+      placeId: string
+      placeName: string
+    }
+  | {
+      id: string
+      type: 'wheel'
+      createdAt: string
+      event: NonNullable<DailyActivityResponse['wheelEvents']>[number]
+      placeId: string | null
+      placeName: string | null
+    }
+
+function buildActivityFeed(
+  data: DailyActivityResponse | undefined,
+): FeedEvent[] {
+  if (!data) return []
+  const entries = data.entries ?? emptyEntries
+  const matchedBetLedgerIds = new Set<string>()
+  const bets: FeedEvent[] = (data.betActions ?? []).map((action) => {
+    const ledger = entries.find(
+      (entry) =>
+        !matchedBetLedgerIds.has(entry.id) &&
+        entry.betId === action.bet.id &&
+        entry.createdAt === action.createdAt &&
+        ['bet-stake', 'bet-release', 'bet-payout'].includes(entry.kind),
+    )
+    if (ledger) matchedBetLedgerIds.add(ledger.id)
+    return {
+      id: action.id,
+      type: 'bet',
+      createdAt: action.createdAt,
+      action,
+      ledger: ledger ?? null,
+      placeId: action.bet.placeId,
+      placeName: action.bet.placeName,
+    }
+  })
+  const tokens: FeedEvent[] = entries
+    .filter((entry) => !matchedBetLedgerIds.has(entry.id))
+    .map((entry) => ({
+      id: entry.id,
+      type: 'token',
+      createdAt: entry.createdAt,
+      entry,
+      count: 1,
+      oldestAt: entry.createdAt,
+      placeId: entry.placeId ?? entry.attendancePlaceId ?? null,
+      placeName: entry.placeName ?? entry.attendancePlaceName ?? null,
+    }))
+  const draws: FeedEvent[] = (data.draws ?? []).map((draw) => ({
+    id: draw.id,
+    type: 'draw',
+    createdAt: draw.drawnAt,
+    draw,
+    placeId: draw.placeId,
+    placeName: draw.placeName,
+  }))
+  const health: FeedEvent[] = (data.healthBonuses ?? []).map((bonus) => {
+    const draw = data.draws?.find((item) => item.id === bonus.drawId)
+    return {
+      id: bonus.drawId,
+      type: 'health',
+      createdAt: bonus.drawnAt,
+      bonus,
+      placeId: draw?.placeId ?? '',
+      placeName: bonus.placeName,
+    }
+  })
+  const wheel: FeedEvent[] = (data.wheelEvents ?? []).map((event) => ({
+    id: event.id,
+    type: 'wheel',
+    createdAt: event.createdAt,
+    event,
+    placeId: event.placeId,
+    placeName: event.placeName,
+  }))
+  const timeline = [...tokens, ...draws, ...bets, ...health, ...wheel].sort(
+    (a, b) => b.createdAt.localeCompare(a.createdAt),
+  )
+  const groups: FeedEvent[] = []
+  for (const event of timeline) {
     const previous = groups.at(-1)
+    if (event.type !== 'token' || previous?.type !== 'token') {
+      groups.push(event)
+      continue
+    }
+    const { entry } = event
     if (
-      previous &&
       ['boost', 'reduce', 'boost-refund', 'reduce-refund'].includes(
         entry.kind,
       ) &&
@@ -240,7 +354,7 @@ function combineTimelineEntries(entries: ActionEntry[]) {
       previous.count += 1
       previous.oldestAt = entry.createdAt
     } else {
-      groups.push({ entry, count: 1, oldestAt: entry.createdAt })
+      groups.push(event)
     }
   }
   return groups
@@ -319,12 +433,20 @@ function ActivityTrend({
     start + 60_000,
     new Date(purchases.at(-1)?.createdAt ?? start).getTime(),
   )
-  const points = [{ boost: 0, reduce: 0, time: start }]
+  let minimum = 0
+  let maximum = 0
+  let boost = 0
+  let reduce = 0
+  const points = [{ id: 'start', boost, reduce, time: start }]
   for (const entry of purchases) {
-    const prior = points.at(-1) ?? { boost: 0, reduce: 0, time: start }
+    boost += influenceDelta(entry, 'boost')
+    reduce += influenceDelta(entry, 'reduce')
+    minimum = Math.min(minimum, boost, reduce)
+    maximum = Math.max(maximum, boost, reduce)
     points.push({
-      boost: Math.max(0, prior.boost + influenceDelta(entry, 'boost')),
-      reduce: Math.max(0, prior.reduce + influenceDelta(entry, 'reduce')),
+      id: entry.id,
+      boost,
+      reduce,
       time: new Date(entry.createdAt).getTime(),
     })
   }
@@ -337,12 +459,12 @@ function ActivityTrend({
       minute: '2-digit',
       hourCycle: 'h23',
     }).format(new Date(time))
-  const peak = Math.max(
-    1,
-    ...points.flatMap((point) => [point.boost, point.reduce]),
-  )
+  const range = Math.max(1, maximum - minimum)
+  const ticks = new Set([0])
+  for (let step = 0; step <= 3; step++)
+    ticks.add(Math.round(minimum + (range * step) / 3))
   const x = (time: number) => 54 + ((time - start) / (end - start)) * 620
-  const y = (value: number) => 174 - (value / peak) * 142
+  const y = (value: number) => 174 - ((value - minimum) / range) * 142
   const path = (key: 'boost' | 'reduce') =>
     `${points
       .map((point, index) =>
@@ -368,11 +490,10 @@ function ActivityTrend({
           for this selection. They describe token actions, not restaurant odds
           or outstanding positions.
         </desc>
-        {[0, 1, 2, 3].map((step) => {
-          const value = Math.round((peak * step) / 3)
+        {Array.from(ticks, (value) => {
           const yPosition = y(value)
           return (
-            <g key={step} className="activity-gridline">
+            <g key={value} className="activity-gridline">
               <line x1="54" x2="674" y1={yPosition} y2={yPosition} />
               <text x="46" y={yPosition + 4} textAnchor="end">
                 {tokenCount(value)}
@@ -385,7 +506,7 @@ function ActivityTrend({
           transform="translate(14 104) rotate(-90)"
           textAnchor="middle"
         >
-          Tokens spent
+          Net tokens spent
         </text>
         {[0, 1, 2, 3, 4].map((step) => (
           <g key={step} className="activity-axis-label">
@@ -434,7 +555,7 @@ function ActivityTrend({
         </thead>
         <tbody>
           {points.slice(1).map((point) => (
-            <tr key={point.time}>
+            <tr key={point.id}>
               <th>{timestamp(point.time)}</th>
               <td>{point.boost}</td>
               <td>{point.reduce}</td>
@@ -442,186 +563,6 @@ function ActivityTrend({
           ))}
         </tbody>
       </table>
-    </div>
-  )
-}
-
-function RestaurantChart({
-  positions,
-}: {
-  positions: NonNullable<DailyActivityResponse['positions']>
-}) {
-  const totals = new Map<
-    string,
-    { name: string; boost: number; reduce: number }
-  >()
-  for (const position of positions) {
-    const current = totals.get(position.placeId) ?? {
-      name: position.placeName,
-      boost: 0,
-      reduce: 0,
-    }
-    current.boost += position.boostTokens
-    current.reduce += position.reductionTokens
-    totals.set(position.placeId, current)
-  }
-  const rows = [...totals.entries()]
-    .map(([placeId, totals]) => ({ placeId, ...totals }))
-    .sort((a, b) => b.boost + b.reduce - a.boost - a.reduce)
-  const peak = Math.max(1, ...rows.flatMap((row) => [row.boost, row.reduce]))
-  if (!rows.length)
-    return (
-      <p className="activity-empty">
-        No active restaurant positions for this draw.
-      </p>
-    )
-  return (
-    <fieldset
-      className="restaurant-chart"
-      aria-label="Current boost and anti-boost tokens by restaurant"
-    >
-      {rows.map((row) => (
-        <div className="restaurant-chart-row" key={row.placeId}>
-          <span className="restaurant-chart-name" title={row.name}>
-            {row.name}
-          </span>
-          <span className="restaurant-bars" aria-hidden="true">
-            <span
-              className="restaurant-bar restaurant-bar-boost"
-              style={{ width: `${(row.boost / peak) * 100}%` }}
-            />
-            <span
-              className="restaurant-bar restaurant-bar-reduce"
-              style={{ width: `${(row.reduce / peak) * 100}%` }}
-            />
-          </span>
-          <span className="restaurant-values">
-            +{tokenCount(row.boost)} / −{tokenCount(row.reduce)}
-          </span>
-        </div>
-      ))}
-      <div className="restaurant-chart-legend">
-        <span>
-          <i className="legend-boost" />
-          Boost tokens
-        </span>
-        <span>
-          <i className="legend-reduce" />
-          Anti-boost tokens
-        </span>
-      </div>
-      <table className="visually-hidden">
-        <caption>Current influence tokens per restaurant</caption>
-        <thead>
-          <tr>
-            <th>Restaurant</th>
-            <th>Boost tokens</th>
-            <th>Anti-boost tokens</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.placeId}>
-              <th>{row.name}</th>
-              <td>{row.boost}</td>
-              <td>{row.reduce}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </fieldset>
-  )
-}
-
-function CoalitionMatrix({
-  positions,
-}: {
-  positions: NonNullable<DailyActivityResponse['positions']>
-}) {
-  const restaurants = new Map<string, string>()
-  const people = new Map<string, string>()
-  const cells = new Map<string, { boost: number; reduce: number }>()
-  for (const position of positions) {
-    restaurants.set(position.placeId, position.placeName)
-    people.set(position.participantId, position.participantName)
-    const key = `${position.participantId}:${position.placeId}`
-    const cell = cells.get(key) ?? { boost: 0, reduce: 0 }
-    cell.boost += position.boostTokens
-    cell.reduce += position.reductionTokens
-    cells.set(key, cell)
-  }
-  const restaurantRows = [...restaurants.entries()]
-    .map(([id, name]) => ({ id, name }))
-    .sort((a, b) => {
-      const sum = (placeId: string) =>
-        [...cells.entries()].reduce(
-          (n, [key, cell]) =>
-            key.endsWith(`:${placeId}`) ? n + cell.boost + cell.reduce : n,
-          0,
-        )
-      return sum(b.id) - sum(a.id)
-    })
-  const personRows = [...people.entries()].sort((a, b) =>
-    a[1].localeCompare(b[1]),
-  )
-  if (!restaurantRows.length)
-    return <p className="activity-empty">No group influence to compare yet.</p>
-  return (
-    <div className="matrix-scroll">
-      <table className="coalition-matrix">
-        <caption>
-          Each cell shows a person’s boost and anti-boost spend for a restaurant
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Person</th>
-            {restaurantRows.map((restaurant) => (
-              <th scope="col" key={restaurant.id}>
-                {restaurant.name}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {personRows.map(([personId, name]) => (
-            <tr key={personId}>
-              <th scope="row">{name}</th>
-              {restaurantRows.map((restaurant) => {
-                const cell = cells.get(`${personId}:${restaurant.id}`)
-                const boostTokens = cell ? tokenCount(cell.boost) : '0'
-                const reductionTokens = cell ? tokenCount(cell.reduce) : '0'
-                return (
-                  <td
-                    key={restaurant.id}
-                    className={cell ? 'matrix-active' : ''}
-                    aria-label={
-                      cell
-                        ? `${name} at ${restaurant.name}: ${boostTokens} boost tokens, ${reductionTokens} anti-boost tokens`
-                        : `${name} at ${restaurant.name}: no active position`
-                    }
-                  >
-                    {cell ? (
-                      <>
-                        <span className="matrix-boost">
-                          +{tokenCount(cell.boost)}
-                        </span>
-                        <span className="matrix-reduce">
-                          −{tokenCount(cell.reduce)}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="matrix-none">·</span>
-                    )}
-                  </td>
-                )
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="activity-chart-note">
-        + = boost tokens · − = anti-boost tokens · blank dot = no action
-      </p>
     </div>
   )
 }
@@ -650,17 +591,18 @@ export function DailyActivity({
   localDate: string
   nextDrawDate: string
 }) {
-  const scope = 'draw'
   const [selectedDate, setSelectedDate] = useState(nextDrawDate)
   const [result, setResult] = useState<ActivityResult | null>(null)
   const [retryCount, setRetryCount] = useState(0)
   const [personFilter, setPersonFilter] = useState('all')
   const [placeFilter, setPlaceFilter] = useState('all')
+  const [eventFilter, setEventFilter] = useState('all')
+  const [scope, setScope] = useState<'day' | 'draw'>('draw')
   const requestKey = `${participantId}:${scope}:${selectedDate}`
 
   useEffect(() => {
-    setSelectedDate(nextDrawDate)
-  }, [nextDrawDate])
+    if (scope === 'draw') setSelectedDate(nextDrawDate)
+  }, [nextDrawDate, scope])
 
   useEffect(() => {
     if (!participantId || !selectedDate) return
@@ -732,11 +674,10 @@ export function DailyActivity({
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [participantId, requestKey, retryCount, selectedDate])
+  }, [participantId, requestKey, retryCount, scope, selectedDate])
 
   const current = result?.key === requestKey ? result : null
   const data = current?.data
-  const board = data
   const timezone = data?.timezone ?? 'UTC'
   const entries = data?.entries ?? emptyEntries
   const hasHistoricalInfluence = entries.some(isHistoricalInfluence)
@@ -748,64 +689,166 @@ export function DailyActivity({
     (sum, entry) => sum + influenceDelta(entry, 'reduce'),
     0,
   )
-  const activePeople = new Set(
-    entries
-      .filter((entry) =>
-        ['boost', 'reduce', 'boost-refund', 'reduce-refund'].includes(
-          entry.kind,
-        ),
-      )
-      .map((entry) => entry.participantId),
-  ).size
   const people = useMemo(
     () =>
       [
-        ...new Map(
-          entries.map((entry) => [entry.participantId, entry.participantName]),
-        ).entries(),
+        ...new Map([
+          ...entries.map(
+            (entry) => [entry.participantId, entry.participantName] as const,
+          ),
+          ...(data?.betActions ?? []).map(
+            (action) => [action.participantId, action.participantName] as const,
+          ),
+          ...(data?.bets ?? []).map(
+            (bet) => [bet.participantId, bet.participantName] as const,
+          ),
+        ]).entries(),
       ].sort((a, b) => a[1].localeCompare(b[1])),
-    [entries],
+    [entries, data?.betActions, data?.bets],
   )
   const places = useMemo(
     () =>
       [
-        ...new Map(
-          entries
-            .filter(
-              (entry): entry is typeof entry & { placeId: string } =>
-                entry.placeId !== null,
-            )
-            .map((entry) => [
-              entry.placeId,
-              entry.placeName ?? 'Archived restaurant',
-            ]),
-        ).entries(),
+        ...new Map([
+          ...entries.flatMap((entry) => {
+            const placeId = entry.placeId ?? entry.attendancePlaceId
+            if (!placeId) return []
+            return [
+              [
+                placeId,
+                entry.placeName ??
+                  entry.attendancePlaceName ??
+                  'Archived restaurant',
+              ] as const,
+            ]
+          }),
+          ...(data?.bets ?? []).map(
+            (bet) => [bet.placeId, bet.placeName] as const,
+          ),
+          ...(data?.betActions ?? []).map(
+            (action) => [action.bet.placeId, action.bet.placeName] as const,
+          ),
+          ...(data?.draws ?? []).flatMap((draw) =>
+            draw.snapshot.map((place) => [place.placeId, place.name] as const),
+          ),
+          ...(data?.wheelEvents ?? []).flatMap((event) =>
+            event.placeId && event.placeName
+              ? [[event.placeId, event.placeName] as const]
+              : [],
+          ),
+        ]).entries(),
       ].sort((a, b) => a[1].localeCompare(b[1])),
-    [entries],
+    [entries, data?.bets, data?.betActions, data?.draws, data?.wheelEvents],
   )
-  const filteredEntries = combineTimelineEntries(
-    entries.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-  ).filter(
-    ({ entry }) =>
-      (personFilter === 'all' || entry.participantId === personFilter) &&
-      (placeFilter === 'all' || entry.placeId === placeFilter),
+  const activityEvents = buildActivityFeed(data)
+  const filteredEvents = activityEvents.filter((event) => {
+    const matchesPerson =
+      personFilter === 'all' ||
+      (event.type === 'token' && event.entry.participantId === personFilter) ||
+      (event.type === 'bet' && event.action.participantId === personFilter)
+    const matchesPlace =
+      placeFilter === 'all' ||
+      event.placeId === placeFilter ||
+      (event.type === 'health' &&
+        event.bonus.bonus.places.some(
+          (place) => place.placeId === placeFilter,
+        )) ||
+      (event.type === 'draw' &&
+        event.draw.snapshot.some((place) => place.placeId === placeFilter))
+    const matchesType =
+      eventFilter === 'all' ||
+      (eventFilter === 'wallet' &&
+        (event.type === 'token' || (event.type === 'bet' && event.ledger))) ||
+      (eventFilter === 'bets' && event.type === 'bet') ||
+      (eventFilter === 'draw' && event.type === 'draw') ||
+      (eventFilter === 'wheel' && event.type === 'wheel') ||
+      (eventFilter === 'health' && event.type === 'health')
+    return matchesPerson && matchesPlace && matchesType
+  })
+  const activityEventCount = filteredEvents.reduce(
+    (count, event) => count + (event.type === 'token' ? event.count : 1),
+    0,
   )
+  const activityEventTotal = activityEvents.reduce(
+    (count, event) => count + (event.type === 'token' ? event.count : 1),
+    0,
+  )
+  const tokensReceived = entries.reduce(
+    (sum, entry) => sum + Math.max(0, entry.delta),
+    0,
+  )
+  const tokensDebited = entries.reduce(
+    (sum, entry) => sum + Math.max(0, -entry.delta),
+    0,
+  )
+  const walletChange = tokensReceived - tokensDebited
+  const totalsByKind = new Map<string, number>()
+  for (const entry of entries)
+    totalsByKind.set(
+      entry.kind,
+      (totalsByKind.get(entry.kind) ?? 0) + entry.delta,
+    )
+  const movementGroups = [
+    ['Check-in rewards', ['attendance']],
+    ['Bet stakes', ['bet-stake']],
+    ['Released stakes', ['bet-release']],
+    ['Winning payouts', ['bet-payout']],
+    ['Influence paid', ['boost', 'reduce']],
+    ['Influence refunds', ['boost-refund', 'reduce-refund']],
+    ['Restaurant purchases', ['add-place', 'remove-place']],
+    ['Transfers sent', ['transfer-sent']],
+    ['Balance corrections', ['correction']],
+  ] as const
   const drawDateLabel = data ? dateLabel(selectedDate) : selectedDate
 
   return (
     <section
       className="daily-activity"
-      aria-label="Spin token activity"
+      aria-label={
+        scope === 'draw' ? 'Spin token activity' : 'Calendar token activity'
+      }
       aria-busy={!current || current.refreshing}
     >
       <header className="daily-activity-header">
         <div>
           <p className="activity-eyebrow">Lunch roll activity</p>
-          <h2>Activity for spin dated {drawDateLabel}</h2>
+          <h2>
+            {scope === 'draw' ? 'Activity for spin dated' : 'Activity on'}{' '}
+            {drawDateLabel}
+          </h2>
           <p className="activity-date-caption">{data ? timezone : ''}</p>
         </div>
         <div className="activity-date-controls">
-          <label htmlFor="activity-date">Spin date</label>
+          <div
+            className="activity-scope-switch"
+            role="group"
+            aria-label="Activity date view"
+          >
+            <button
+              type="button"
+              aria-pressed={scope === 'draw'}
+              onClick={() => setScope('draw')}
+            >
+              Spin activity
+            </button>
+            <button
+              type="button"
+              aria-pressed={scope === 'day'}
+              onClick={() => {
+                if (scope === 'draw' && selectedDate === nextDrawDate)
+                  setSelectedDate(localDate)
+                setScope('day')
+                setPersonFilter('all')
+                setPlaceFilter('all')
+                setEventFilter('all')
+              }}
+            >
+              Calendar day
+            </button>
+          </div>
+          <label htmlFor="activity-date">
+            {scope === 'draw' ? 'Spin date' : 'Calendar date'}
+          </label>
           <input
             id="activity-date"
             type="date"
@@ -827,20 +870,22 @@ export function DailyActivity({
                 setPlaceFilter('all')
               }}
             >
-              Today’s spin
+              {scope === 'draw' ? 'Today’s spin' : 'Today'}
             </button>
-            <button
-              type="button"
-              className={selectedDate === nextDrawDate ? 'selected' : ''}
-              aria-pressed={selectedDate === nextDrawDate}
-              onClick={() => {
-                setSelectedDate(nextDrawDate)
-                setPersonFilter('all')
-                setPlaceFilter('all')
-              }}
-            >
-              Next spin · {nextDrawDate}
-            </button>
+            {scope === 'draw' && (
+              <button
+                type="button"
+                className={selectedDate === nextDrawDate ? 'selected' : ''}
+                aria-pressed={selectedDate === nextDrawDate}
+                onClick={() => {
+                  setSelectedDate(nextDrawDate)
+                  setPersonFilter('all')
+                  setPlaceFilter('all')
+                }}
+              >
+                Next spin · {nextDrawDate}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -874,10 +919,10 @@ export function DailyActivity({
       ) : (
         <>
           <p className="activity-chart-note">
-            Purchases, refunds, bets and token trades for the spin dated{' '}
-            {selectedDate}, including actions made on earlier days. Purchases
-            after a roll belong to the next spin. Token trades are grouped with
-            the next spin after the trade; their actual times are shown below.
+            {scope === 'draw'
+              ? `Actions attributed to the spin dated ${selectedDate}, including purchases made on earlier days. Purchases after a roll belong to the next spin. Token trades are grouped with the next spin after the trade.`
+              : `Token movements recorded on ${selectedDate} in ${timezone}. Calendar view includes rewards, bet returns, transfers, and balance corrections even when they are not linked to a spin.`}{' '}
+            Actual action times appear in the timeline.
           </p>
           {hasHistoricalInfluence && (
             <p className="activity-chart-note">
@@ -888,8 +933,38 @@ export function DailyActivity({
           )}
           <section
             className="activity-summary"
-            aria-label="Spin activity summary"
+            aria-label={
+              scope === 'draw'
+                ? 'Spin activity summary'
+                : 'Day activity summary'
+            }
           >
+            <article>
+              <span>Tokens credited</span>
+              <strong>+{tokenCount(tokensReceived)}</strong>
+              <p>rewards, returns and transfers in</p>
+            </article>
+            <article>
+              <span>Tokens debited</span>
+              <strong>−{tokenCount(tokensDebited)}</strong>
+              <p>stakes, spending and transfers out</p>
+            </article>
+            <article>
+              <span>Net wallet change</span>
+              <strong
+                className={
+                  walletChange > 0
+                    ? 'positive'
+                    : walletChange < 0
+                      ? 'negative'
+                      : ''
+                }
+              >
+                {walletChange > 0 ? '+' : walletChange < 0 ? '−' : ''}
+                {tokenCount(Math.abs(walletChange))}
+              </strong>
+              <p>across the selected {scope === 'draw' ? 'spin' : 'day'}</p>
+            </article>
             <article>
               <span>Boosted</span>
               <strong>
@@ -905,30 +980,336 @@ export function DailyActivity({
               <p>after refunds</p>
             </article>
             <article>
-              <span>People active</span>
-              <strong>{tokenCount(activePeople)}</strong>
-              <p>made at least one influence move</p>
-            </article>
-            <article>
-              <span>Bet slips</span>
-              <strong>{tokenCount(board?.bets.length ?? 0)}</strong>
-              <p>on the draw dated {selectedDate}</p>
+              <span>{scope === 'draw' ? 'Bet slips' : 'Bet actions'}</span>
+              <strong>
+                {tokenCount(
+                  scope === 'draw'
+                    ? data.bets.length
+                    : (data.betActions?.length ?? 0),
+                )}
+              </strong>
+              <p>
+                {scope === 'draw'
+                  ? `on the draw dated ${selectedDate}`
+                  : `recorded on ${selectedDate}`}
+              </p>
             </article>
           </section>
-          {data.positions && (
+          {entries.length > 0 && (
+            <ul
+              className="activity-breakdown"
+              aria-label="Token movement detail"
+            >
+              {movementGroups.map(([label, kinds]) => {
+                if (!kinds.some((kind) => totalsByKind.has(kind))) return null
+                const tokens = kinds.reduce(
+                  (sum, kind) => sum + (totalsByKind.get(kind) ?? 0),
+                  0,
+                )
+                return (
+                  <li key={label}>
+                    {label}{' '}
+                    <strong>
+                      {tokens < 0 ? '−' : tokens > 0 ? '+' : ''}
+                      {tokenCount(Math.abs(tokens))}
+                    </strong>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          <section className="activity-panel event-timeline-panel">
+            <div className="activity-panel-heading">
+              <div>
+                <h3>Game and token activity</h3>
+                <p>
+                  {scope === 'draw'
+                    ? `Events for the spin dated ${drawDateLabel}, in ${timezone}.`
+                    : `Events recorded on ${drawDateLabel} in ${timezone}.`}{' '}
+                  Bet changes and wallet movements show their saved action
+                  times.
+                </p>
+              </div>
+              <span className="timeline-count">
+                {tokenCount(activityEventTotal)} events
+              </span>
+            </div>
+            <div
+              className="timeline-filters"
+              role="group"
+              aria-label="Filter game and token activity"
+            >
+              <label>
+                <span id="activity-person-label">Person</span>
+                <select
+                  aria-labelledby="activity-person-label"
+                  value={personFilter}
+                  onChange={(event) => setPersonFilter(event.target.value)}
+                >
+                  <option value="all">Everyone</option>
+                  {people.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span id="activity-restaurant-label">Restaurant</span>
+                <select
+                  aria-labelledby="activity-restaurant-label"
+                  value={placeFilter}
+                  onChange={(event) => setPlaceFilter(event.target.value)}
+                >
+                  <option value="all">All activity</option>
+                  {places.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span id="activity-kind-label">Event type</span>
+                <select
+                  aria-labelledby="activity-kind-label"
+                  value={eventFilter}
+                  onChange={(event) => setEventFilter(event.target.value)}
+                >
+                  <option value="all">All events</option>
+                  <option value="wallet">Wallet movements</option>
+                  <option value="bets">Bet changes and outcomes</option>
+                  <option value="draw">Draw results</option>
+                  <option value="wheel">Wheel changes</option>
+                  <option value="health">Health bonuses</option>
+                </select>
+              </label>
+            </div>
+            <p
+              className="timeline-result-count"
+              role="status"
+              aria-live="polite"
+            >
+              Showing {tokenCount(activityEventCount)} of{' '}
+              {tokenCount(
+                activityEvents.reduce(
+                  (count, event) =>
+                    count + (event.type === 'token' ? event.count : 1),
+                  0,
+                ),
+              )}{' '}
+              events
+              {(personFilter !== 'all' ||
+                placeFilter !== 'all' ||
+                eventFilter !== 'all') && (
+                <button
+                  type="button"
+                  className="timeline-clear-filters"
+                  onClick={() => {
+                    setPersonFilter('all')
+                    setPlaceFilter('all')
+                    setEventFilter('all')
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
+            </p>
+            {filteredEvents.length ? (
+              <ol className="activity-timeline">
+                {filteredEvents.map((event) => {
+                  const winnerSnapshot =
+                    event.type === 'draw'
+                      ? event.draw.snapshot.find(
+                          (place) => place.placeId === event.draw.placeId,
+                        )
+                      : undefined
+                  return (
+                    <li key={`${event.type}-${event.id}`}>
+                      <span
+                        className={`timeline-mark timeline-mark-${event.type}`}
+                        aria-hidden="true"
+                      />
+                      <div className="timeline-event-copy">
+                        {event.type === 'token' && (
+                          <>
+                            <strong>
+                              {event.entry.participantName}{' '}
+                              <span>{kindTitle(event.entry)}</span>
+                              {event.placeName && (
+                                <>
+                                  {' '}
+                                  <span>at</span> {event.placeName}
+                                </>
+                              )}
+                            </strong>
+                            {event.count > 1 && (
+                              <p>{event.count} actions combined</p>
+                            )}
+                            {event.entry.reason && <p>{event.entry.reason}</p>}
+                            {event.entry.betLocalDate && (
+                              <p>
+                                Bet for draw date {event.entry.betLocalDate}
+                              </p>
+                            )}
+                            {event.entry.influenceLocalDate && (
+                              <p>
+                                Influence for draw date{' '}
+                                {event.entry.influenceLocalDate}
+                              </p>
+                            )}
+                            {event.entry.attendanceLocalDate && (
+                              <p>
+                                Attendance reward for draw date{' '}
+                                {event.entry.attendanceLocalDate}
+                              </p>
+                            )}
+                            {isHistoricalInfluence(event.entry) && (
+                              <p>
+                                {event.entry.inferredDrawLocalDate
+                                  ? `Historical purchase · inferred draw date ${event.entry.inferredDrawLocalDate}`
+                                  : 'Historical purchase · draw date not recorded'}
+                              </p>
+                            )}
+                            {!isHistoricalInfluence(event.entry) &&
+                              event.entry.inferredDrawLocalDate && (
+                                <p>
+                                  Inferred draw date{' '}
+                                  {event.entry.inferredDrawLocalDate}
+                                </p>
+                              )}
+                          </>
+                        )}
+                        {event.type === 'draw' && (
+                          <>
+                            <strong>
+                              Draw winner · {event.draw.placeName}
+                            </strong>
+                            <p>
+                              {(
+                                (winnerSnapshot?.probability ?? 0) * 100
+                              ).toFixed(1)}
+                              % chance before the draw
+                              {winnerSnapshot?.postDrawProbability !== undefined
+                                ? ` · ${(winnerSnapshot.postDrawProbability * 100).toFixed(1)}% afterward`
+                                : ''}
+                            </p>
+                            {event.draw.snapshot
+                              .filter((place) => place.removedAfterDraw)
+                              .map((place) => (
+                                <p key={place.placeId}>
+                                  Removed after the draw · {place.name}
+                                </p>
+                              ))}
+                          </>
+                        )}
+                        {event.type === 'bet' && (
+                          <>
+                            <strong>
+                              {event.action.participantName}{' '}
+                              {event.action.action === 'placed'
+                                ? 'placed a bet'
+                                : event.action.action === 'updated'
+                                  ? 'updated a bet'
+                                  : `bet ${event.action.action}`}
+                            </strong>
+                            <p>
+                              {event.action.bet.placeName} ·{' '}
+                              {tokenCount(event.action.bet.stake)} tokens ·{' '}
+                              {formatBetStatus(event.action.bet.status)}
+                              {event.action.bet.status === 'won' &&
+                              event.action.bet.payout !== null
+                                ? ` · ${tokenCount(event.action.bet.payout)} paid out`
+                                : ''}
+                            </p>
+                            {event.action.action === 'updated' &&
+                              !event.ledger && (
+                                <p>No token movement · bet details changed</p>
+                              )}
+                          </>
+                        )}
+                        {event.type === 'health' && (
+                          <>
+                            <strong>
+                              Automatic health bonus · Treat winner{' '}
+                              {event.bonus.placeName}
+                            </strong>
+                            <p>
+                              {event.bonus.bonus.places
+                                .map(
+                                  (place) =>
+                                    `${place.name} ${(place.probabilityBefore * 100).toFixed(1)}% → ${(place.probabilityAfter * 100).toFixed(1)}%`,
+                                )
+                                .join(' · ')}{' '}
+                              · no tokens spent
+                            </p>
+                          </>
+                        )}
+                        {event.type === 'wheel' && (
+                          <>
+                            <strong>
+                              {event.event.kind.replaceAll('-', ' ')}
+                            </strong>
+                            <p>{event.event.description}</p>
+                            {event.event.drawLocalDate !== selectedDate && (
+                              <p>For draw date {event.event.drawLocalDate}</p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <time dateTime={event.createdAt}>
+                        {formatInstant(event.createdAt, timezone)}
+                      </time>
+                      <strong
+                        className={
+                          event.type === 'token'
+                            ? event.entry.delta > 0
+                              ? 'timeline-positive'
+                              : 'timeline-negative'
+                            : event.type === 'bet' && event.ledger
+                              ? event.ledger.delta > 0
+                                ? 'timeline-positive'
+                                : 'timeline-negative'
+                              : ''
+                        }
+                      >
+                        {event.type === 'token'
+                          ? `${event.entry.delta > 0 ? '+' : '−'}${tokenCount(Math.abs(event.entry.delta))}`
+                          : event.type === 'draw'
+                            ? 'WINNER'
+                            : event.type === 'bet'
+                              ? event.ledger
+                                ? `${event.ledger.delta > 0 ? '+' : '−'}${tokenCount(Math.abs(event.ledger.delta))}`
+                                : 'NO TOKEN CHANGE'
+                              : event.type === 'health'
+                                ? 'NO TOKENS'
+                                : event.event.drawLocalDate === selectedDate
+                                  ? 'SPIN'
+                                  : 'DAY'}
+                      </strong>
+                    </li>
+                  )
+                })}
+              </ol>
+            ) : (
+              <p className="activity-empty">
+                {activityEvents.length
+                  ? 'No events match these filters.'
+                  : 'No activity recorded for this date.'}
+              </p>
+            )}
+          </section>
+          {scope === 'draw' && data.positions && data.positions.length > 0 && (
             <DrawPositions
               positions={data.positions}
               localDate={selectedDate}
             />
           )}
-          {data.healthBonuses?.map((event) => (
-            <HealthBonusSummary
-              key={event.drawId}
-              bonus={event.bonus}
-              winner={event.placeName}
-            />
-          ))}
-          <div className="activity-dashboard-grid">
+          {entries.some((entry) =>
+            ['boost', 'reduce', 'boost-refund', 'reduce-refund'].includes(
+              entry.kind,
+            ),
+          ) && (
             <section className="activity-panel activity-trend-panel">
               <div className="activity-panel-heading">
                 <div>
@@ -941,43 +1322,20 @@ export function DailyActivity({
               </div>
               <ActivityTrend entries={entries} timezone={timezone} />
             </section>
-            <section className="activity-panel">
+          )}
+          {scope === 'draw' && data.bets.length > 0 && (
+            <section className="activity-panel bet-board-panel">
               <div className="activity-panel-heading">
                 <div>
-                  <h3>Restaurants in the crossfire</h3>
+                  <h3>Bet board</h3>
                   <p>
-                    Current boost and anti-boost positions; withdrawn and
-                    refunded requests are excluded
+                    Open and settled bets for the draw dated {selectedDate}. Win
+                    payouts include the stake and use current odds until the
+                    draw.
                   </p>
                 </div>
               </div>
-              <RestaurantChart positions={data.positions ?? []} />
-            </section>
-          </div>
-          <section className="activity-panel activity-coalition-panel">
-            <div className="activity-panel-heading">
-              <div>
-                <h3>Who backed each restaurant?</h3>
-                <p>
-                  Current positions by person; withdrawn and refunded requests
-                  are excluded
-                </p>
-              </div>
-            </div>
-            <CoalitionMatrix positions={data.positions ?? []} />
-          </section>
 
-          <section className="activity-panel bet-board-panel">
-            <div className="activity-panel-heading">
-              <div>
-                <h3>Bet board</h3>
-                <p>
-                  Open and settled bets for the draw dated {selectedDate}. Win
-                  payouts include the stake and use current odds until the draw.
-                </p>
-              </div>
-            </div>
-            {board?.bets.length ? (
               <div className="activity-table-scroll">
                 <table className="bet-board">
                   <thead>
@@ -993,7 +1351,7 @@ export function DailyActivity({
                     </tr>
                   </thead>
                   <tbody>
-                    {board.bets
+                    {data.bets
                       .slice()
                       .sort((a, b) =>
                         a.participantName.localeCompare(b.participantName),
@@ -1047,150 +1405,8 @@ export function DailyActivity({
                   </tbody>
                 </table>
               </div>
-            ) : (
-              <p className="activity-empty">
-                No bets are recorded for this draw date.
-              </p>
-            )}
-          </section>
-
-          <section className="activity-panel event-timeline-panel">
-            <div className="activity-panel-heading">
-              <div>
-                <h3>Token actions</h3>
-                <p>
-                  Actions for the spin dated {drawDateLabel}, in {timezone}.
-                  Times show when each action happened.
-                </p>
-              </div>
-              <span className="timeline-count">
-                {tokenCount(entries.length)} events
-              </span>
-            </div>
-            <div
-              className="timeline-filters"
-              role="group"
-              aria-label="Filter token actions"
-            >
-              <label>
-                <span id="activity-person-label">Person</span>
-                <select
-                  aria-labelledby="activity-person-label"
-                  value={personFilter}
-                  onChange={(event) => setPersonFilter(event.target.value)}
-                >
-                  <option value="all">Everyone</option>
-                  {people.map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span id="activity-restaurant-label">Restaurant</span>
-                <select
-                  aria-labelledby="activity-restaurant-label"
-                  value={placeFilter}
-                  onChange={(event) => setPlaceFilter(event.target.value)}
-                >
-                  <option value="all">All activity</option>
-                  {places.map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <p
-              className="timeline-result-count"
-              role="status"
-              aria-live="polite"
-            >
-              Showing{' '}
-              {tokenCount(
-                filteredEntries.reduce((sum, item) => sum + item.count, 0),
-              )}{' '}
-              of {tokenCount(entries.length)} actions
-              {(personFilter !== 'all' || placeFilter !== 'all') && (
-                <button
-                  type="button"
-                  className="timeline-clear-filters"
-                  onClick={() => {
-                    setPersonFilter('all')
-                    setPlaceFilter('all')
-                  }}
-                >
-                  Clear filters
-                </button>
-              )}
-            </p>
-            {filteredEntries.length ? (
-              <ol className="activity-timeline">
-                {filteredEntries.map(({ entry, count, oldestAt }) => (
-                  <li key={entry.id}>
-                    <span
-                      className={`timeline-mark timeline-mark-${entry.kind}`}
-                      aria-hidden="true"
-                    />
-                    <div className="timeline-event-copy">
-                      <strong>
-                        {entry.participantName} <span>{kindTitle(entry)}</span>
-                        {entry.placeName ? (
-                          <>
-                            {' '}
-                            <span>at</span> {entry.placeName}
-                          </>
-                        ) : null}
-                      </strong>
-                      {count > 1 && <p>{count} actions combined</p>}
-                      {entry.reason && <p>{entry.reason}</p>}
-                      {entry.betLocalDate && (
-                        <p>Bet for draw date {entry.betLocalDate}</p>
-                      )}
-                      {entry.influenceLocalDate && (
-                        <p>
-                          Influence for draw date {entry.influenceLocalDate}
-                        </p>
-                      )}
-                      {isHistoricalInfluence(entry) && (
-                        <p>
-                          {entry.inferredDrawLocalDate
-                            ? `Historical purchase · inferred draw date ${entry.inferredDrawLocalDate}`
-                            : 'Historical purchase · draw date not recorded'}
-                        </p>
-                      )}
-                      {!isHistoricalInfluence(entry) &&
-                        entry.inferredDrawLocalDate && (
-                          <p>
-                            Inferred draw date {entry.inferredDrawLocalDate}
-                          </p>
-                        )}
-                    </div>
-                    <time dateTime={entry.createdAt}>
-                      {formatInstant(oldestAt, timezone) !==
-                        formatInstant(entry.createdAt, timezone) &&
-                        `${formatInstant(oldestAt, timezone)} – `}
-                      {formatInstant(entry.createdAt, timezone)}
-                    </time>
-                    <strong
-                      className={
-                        entry.delta > 0
-                          ? 'timeline-positive'
-                          : 'timeline-negative'
-                      }
-                    >
-                      {entry.delta > 0 ? '+' : '−'}
-                      {tokenCount(Math.abs(entry.delta))}
-                    </strong>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="activity-empty">No actions match these filters.</p>
-            )}
-          </section>
+            </section>
+          )}
         </>
       )}
     </section>

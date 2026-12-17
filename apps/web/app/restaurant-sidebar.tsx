@@ -17,12 +17,13 @@ import {
   useState,
 } from 'react'
 import { approximateOdds } from '../lib/odds'
-import { wheelColors } from '../lib/wheel-colors'
+import { wheelColorsByPlace } from '../lib/wheel-colors'
 import { HealthSelect } from './health-label'
 import { InfluenceControls } from './influence-controls'
 
 type Props = {
   odds: TodayResponse['odds']
+  colorByPlace?: ReadonlyMap<string, string>
   checkIns: TodayResponse['restaurantCheckIns']
   positions: InfluencePosition[]
   window: BettingWindow | null
@@ -55,6 +56,7 @@ function sortedOddsIds(odds: TodayResponse['odds']) {
 
 export function RestaurantSidebar({
   odds,
+  colorByPlace: providedColors,
   checkIns,
   positions,
   window,
@@ -72,6 +74,10 @@ export function RestaurantSidebar({
   onBanish,
   onAddPlace,
 }: Props) {
+  const colorByPlace = useMemo(
+    () => providedColors ?? wheelColorsByPlace(odds),
+    [odds, providedColors],
+  )
   const [showFairOdds, setShowFairOdds] = useState(false)
   const oddsHelpId = useId()
   const [newPlaceName, setNewPlaceName] = useState('')
@@ -238,7 +244,7 @@ export function RestaurantSidebar({
         </p>
       )}
       <div className="odds-list">
-        {orderedOdds.map((option, index) => {
+        {orderedOdds.map((option) => {
           const position = positions.find(
             (entry) => entry.placeId === option.placeId,
           )
@@ -248,7 +254,7 @@ export function RestaurantSidebar({
               <span
                 className="odds-color"
                 style={{
-                  background: wheelColors[index % wheelColors.length],
+                  background: colorByPlace.get(option.placeId),
                 }}
               />
               <InfluenceControls
@@ -269,7 +275,7 @@ export function RestaurantSidebar({
                 <span
                   style={{
                     width: `${Math.max(option.probability * 100, option.probability > 0 ? 0.5 : 0)}%`,
-                    background: wheelColors[index % wheelColors.length],
+                    background: colorByPlace.get(option.placeId),
                   }}
                 />
               </span>

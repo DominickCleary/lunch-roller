@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   configurePush,
   type NotificationJob,
-  runTick,
+  createWorker,
+  nextTickAt,
   type WorkerGameOperations,
 } from './scheduler.js'
 
@@ -34,11 +35,50 @@ function game(
   }
 }
 
-describe('runTick', () => {
+async function completeTick(
+  options: Parameters<typeof createWorker>[0] & { now?: Date },
+) {
+  const worker = createWorker(options)
+  const ready = await worker.tick(options.now)
+  await worker.drain()
+  return ready
+}
+
+it('wakes on the wall-clock minute from an arbitrary startup or tick finish', () => {
+  const justBeforeLunch = Date.parse('2026-10-20T11:29:53.120Z')
+  expect(nextTickAt(justBeforeLunch) - justBeforeLunch).toBe(6880)
+  expect(nextTickAt(nextTickAt(justBeforeLunch))).toBe(
+    Date.parse('2026-10-20T11:30:30Z'),
+  )
+})
+
+it('checks the draw on the next tick while the previous push batch is in flight', async () => {
+  const service = game({ claimNotifications: vi.fn(async () => [job('slow')]) })
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  const worker = createWorker({
+    game: service,
+    checkDatabase: async () => undefined,
+    pushConfigured: true,
+    sendNotification: () => promise,
+    log: vi.fn(),
+  })
+  await worker.tick()
+  await worker.tick()
+  expect(service.drawIfDue).toHaveBeenCalledTimes(2)
+  expect(service.claimNotifications).toHaveBeenCalledTimes(1)
+  resolve()
+  await worker.drain()
+  expect(service.finishNotification).toHaveBeenCalledOnce()
+})
+
+describe('worker tick', () => {
   it('runs scheduling without claiming notifications when VAPID is incomplete', async () => {
     const service = game()
     const sendNotification = vi.fn(async () => undefined)
-    const result = await runTick({
+    const result = await completeTick({
       game: service,
       checkDatabase: async () => undefined,
       pushConfigured: false,
@@ -66,7 +106,7 @@ describe('runTick', () => {
       finishNotification,
     })
     const sent: Array<{ payload: string; timeoutMs: number }> = []
-    const result = await runTick({
+    const result = await completeTick({
       game: service,
       checkDatabase: async () => undefined,
       pushConfigured: true,
@@ -105,7 +145,7 @@ describe('runTick', () => {
 
   it('does not draw or claim jobs when database readiness fails', async () => {
     const service = game()
-    const result = await runTick({
+    const result = await completeTick({
       game: service,
       checkDatabase: async () => {
         throw new Error('Database unavailable')
@@ -128,7 +168,7 @@ describe('runTick', () => {
     })
     const log = vi.fn()
     await expect(
-      runTick({
+      completeTick({
         game: service,
         checkDatabase: async () => undefined,
         pushConfigured: true,
@@ -149,7 +189,7 @@ describe('runTick', () => {
     })
     const log = vi.fn()
     await expect(
-      runTick({
+      completeTick({
         game: service,
         checkDatabase: async () => undefined,
         pushConfigured: true,

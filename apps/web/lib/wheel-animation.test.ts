@@ -1,7 +1,9 @@
 import type { Draw } from '@lunch/contracts'
 import { expect, it } from 'vitest'
+import { wheelOpeningTurnMs, wheelSpinStart } from '@lunch/domain'
 import {
   animationPlan,
+  openingRotation,
   serverClockAnchor,
   spinIsLive,
   spinRotation,
@@ -42,16 +44,39 @@ it('replays a fixed plan with forward-only friction and a long slow finish', () 
   expect(point).toBeLessThan(180)
   expect(point).not.toBeCloseTo(90)
 })
+
+it('joins the opening turn without a change of position and lands on the saved point', () => {
+  const scheduled = new Date('2026-10-21T11:30:00Z')
+  for (const delay of [0, 40, 350, 1000, 80_123]) {
+    const drawn = new Date(scheduled.getTime() + delay)
+    const start = wheelSpinStart(scheduled, drawn)
+    const plan = {
+      ...animationPlan(draw),
+      version: 2 as const,
+      startsAt: start.toISOString(),
+    }
+    const elapsed = drawn.getTime() - start.getTime()
+    expect(elapsed).toBeLessThan(wheelOpeningTurnMs)
+    expect(spinRotation(plan, elapsed) % 360).toBeCloseTo(
+      openingRotation(delay) % 360,
+    )
+    expect(spinIsLive(plan, start.getTime() - 1)).toBe(false)
+    expect(spinRotation(plan, plan.durationMs) % 360).toBeCloseTo(plan.rotation)
+    expect(spinRotation(plan, plan.durationMs - 1000)).toBeLessThan(
+      spinRotation(plan, plan.durationMs),
+    )
+  }
+})
 it('keeps clients with different local clocks on the same absolute phase', () => {
   const serverTime = '2026-10-21T11:30:10.000Z'
   const first = serverClockAnchor(
-    serverTime,
+    { serverTime },
     0,
     100,
     Date.parse(serverTime) + 3600000,
   )
   const second = serverClockAnchor(
-    serverTime,
+    { serverTime },
     2000,
     2100,
     Date.parse(serverTime) - 7200000,
@@ -68,4 +93,42 @@ it('keeps clients with different local clocks on the same absolute phase', () =>
     false,
   )
   expect(spinIsLive(plan, Date.parse(draw.drawnAt) - 86400000)).toBe(false)
+})
+
+it('keeps the calibrated clock through slow polls and resynchronizes after sleep', () => {
+  const epoch = Date.parse('2026-10-21T11:30:00Z')
+  const clock = serverClockAnchor(
+    { serverTime: new Date(epoch).toISOString() },
+    100,
+    100,
+    epoch,
+  )
+  expect(
+    serverClockAnchor(
+      { serverTime: new Date(epoch + 905).toISOString() },
+      1000,
+      2800,
+      epoch,
+      clock,
+    ),
+  ).toBe(clock)
+  const afterSleep = serverClockAnchor(
+    { serverTime: new Date(epoch + 60_000).toISOString() },
+    2900,
+    2910,
+    epoch,
+    clock,
+  )
+  expect(afterSleep.serverMs).toBe(epoch + 60_000)
+  expect(afterSleep.clientMs).toBe(2905)
+})
+
+it('excludes server work from the first synchronization even when the response takes seconds', () => {
+  const epoch = Date.parse('2026-10-21T11:30:00Z')
+  const timing = {
+    serverTime: new Date(epoch + 10).toISOString(),
+    serverSentAt: new Date(epoch + 1_590).toISOString(),
+  }
+  const anchor = serverClockAnchor(timing, 0, 1_600, epoch + 10_000)
+  expect(anchor.serverMs + 1_600 - anchor.clientMs).toBe(epoch + 1_600)
 })

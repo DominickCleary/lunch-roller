@@ -81,6 +81,29 @@ test('unifies place management, odds and direct weights; persists spin duration 
     combined.getByRole('heading', { name: 'Places and odds' }),
   ).toBeVisible()
   const row = combined.getByRole('row').filter({ hasText: placeName })
+  expect(
+    (
+      await request.patch(`/api/v1/admin/places/${placeId}`, {
+        headers: {
+          Origin: process.env.APP_ORIGIN ?? 'http://localhost:3000',
+          'X-Participant-Id': personId,
+        },
+        data: { wheelColor: '#2255cc' },
+      })
+    ).status(),
+  ).toBe(401)
+  const colour = row.getByLabel(`Wheel colour for ${placeName}`, {
+    exact: true,
+  })
+  await colour.fill('#2255cc')
+  await row.getByRole('button', { name: 'Save colour' }).click()
+  await expect(
+    page.getByText('Wheel colour saved.', { exact: true }),
+  ).toBeVisible()
+  await expect(spot.locator('.odds-color')).toHaveCSS(
+    'background-color',
+    'rgb(34, 85, 204)',
+  )
   await row.getByLabel(`${placeName} weight`, { exact: true }).fill('3.25')
   await row.getByRole('button', { name: 'Save weight' }).click()
   await expect(
@@ -138,6 +161,15 @@ test('unifies place management, odds and direct weights; persists spin duration 
   await expect(
     preferences.getByLabel('Wheel spin duration (seconds)'),
   ).toHaveValue('7')
+  await expect(colour).toHaveValue('#2255cc')
+  await row.getByRole('button', { name: 'Use automatic' }).click()
+  await expect(
+    page.getByText('Automatic wheel colour restored.', { exact: true }),
+  ).toBeVisible()
+  await expect(row.getByText('Automatic', { exact: true })).toBeVisible()
+  expect(
+    (await game.listPlaces()).find((place) => place.id === placeId)?.wheelColor,
+  ).toBeNull()
   await page.setViewportSize({ width: 1440, height: 1000 })
   await page.screenshot({
     path: '/tmp/lunch-ui-controls-desktop.png',
@@ -171,6 +203,11 @@ test('unifies place management, odds and direct weights; persists spin duration 
   await expect(spot.locator('.health-badge')).toHaveCSS(
     'color',
     'rgb(233, 148, 131)',
+  )
+  await page.getByRole('tab', { name: 'Activity', exact: true }).click()
+  await page.getByRole('button', { name: 'Calendar day', exact: true }).click()
+  await expect(page.locator('.activity-timeline')).toContainText(
+    /wheel spin seconds .* → 7/,
   )
 })
 

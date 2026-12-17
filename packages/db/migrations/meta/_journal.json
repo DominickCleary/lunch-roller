@@ -148,6 +148,20 @@
       "when": 1794583493278,
       "tag": "0020_smiling_multiple_man",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797504754026,
+      "tag": "0021_wheel_colours_and_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797506345367,
+      "tag": "0022_wheel_management_events",
+      "breakpoints": true
     }
   ]
 }

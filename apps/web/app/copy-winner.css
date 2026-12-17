@@ -1,0 +1,46 @@
+.winner-share {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.winner-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 5px 9px;
+  color: var(--text-strong);
+  background: var(--surface);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.winner-copy:hover {
+  border-color: var(--accent);
+}
+.winner-copy-error {
+  font-size: 12px;
+}
+.winner-copy-error button {
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.countdown-winner {
+  flex-wrap: wrap;
+}
+.countdown-winner > .winner-share {
+  margin-inline-start: auto;
+}
+.countdown-winner .winner-copy span {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.countdown-winner .winner-copy {
+  width: 36px;
+  height: 36px;
+}
