@@ -149,6 +149,8 @@ test('desktop activity and admin scroll independently without moving the wheel o
     .toBe(pageScrollBeforeActivity)
 
   await page.getByRole('tab', { name: 'Wheel' }).click()
+  const wheel = page.locator('.wheel-wrap')
+  await expect(wheel).toBeInViewport()
   const sidebar = page.locator('.play-grid')
   await sidebar.evaluate((element) => {
     element.scrollTop = Math.min(
@@ -160,7 +162,9 @@ test('desktop activity and admin scroll independently without moving the wheel o
     (element) => element.scrollTop,
   )
   let pageScrollBeforeAdmin = await page.evaluate(() => window.scrollY)
-  const wheelBeforeAdmin = await page.locator('.wheel-wrap').boundingBox()
+  const wheelBeforeAdmin = await wheel.boundingBox()
+  if (!wheelBeforeAdmin)
+    throw new Error('The wheel must be visible before opening admin.')
   await page.getByRole('button', { name: 'Admin', exact: true }).click()
   await expect(page.locator('.admin-disclosure')).toHaveAttribute('open', '')
   await expect(page.getByLabel('Administrator password')).toBeVisible()
@@ -170,13 +174,16 @@ test('desktop activity and admin scroll independently without moving the wheel o
   await expect
     .poll(() => sidebar.evaluate((element) => element.scrollTop))
     .toBe(sidebarScrollBeforeAdmin)
-  await expect(page.locator('.wheel-wrap')).toBeInViewport()
-  const wheelWithAdmin = await page.locator('.wheel-wrap').boundingBox()
-  if (!wheelBeforeAdmin || !wheelWithAdmin)
-    throw new Error('The wheel must remain visible when admin opens.')
-  expect(wheelWithAdmin.width).toBeGreaterThan(0)
-  expect(wheelWithAdmin.width).toBeLessThan(wheelBeforeAdmin.width)
-  expect(wheelWithAdmin.width).toBeCloseTo(wheelWithAdmin.height, 1)
+  // The disclosure can be visible before the wheel has resized to its grid row.
+  await expect(async () => {
+    const wheelWithAdmin = await wheel.boundingBox()
+    if (!wheelWithAdmin)
+      throw new Error('The wheel must remain visible when admin opens.')
+    expect(wheelWithAdmin.width).toBeGreaterThan(0)
+    expect(wheelWithAdmin.width).toBeLessThan(wheelBeforeAdmin.width)
+    expect(wheelWithAdmin.width).toBeCloseTo(wheelWithAdmin.height, 1)
+  }).toPass({ timeout: 5_000 })
+  await expect(wheel).toBeInViewport()
   await expect(page.locator('.topbar')).toHaveCSS('position', 'static')
   await page.getByLabel('Administrator password').fill(adminPassword)
   await page.getByRole('button', { name: 'Unlock', exact: true }).click()
@@ -198,8 +205,8 @@ test('desktop activity and admin scroll independently without moving the wheel o
   expect(await sidebar.evaluate((element) => element.scrollTop)).toBe(
     sidebarScrollBeforeAdmin,
   )
-  expect((await page.locator('.wheel-wrap').boundingBox())!.y).toBeLessThan(
-    wheelBeforeAdmin!.y + wheelBeforeAdmin!.height,
+  expect((await wheel.boundingBox())!.y).toBeLessThan(
+    wheelBeforeAdmin.y + wheelBeforeAdmin.height,
   )
 
   const oddsToggle = page.locator('.odds-format-toggle')
