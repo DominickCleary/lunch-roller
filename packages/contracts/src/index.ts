@@ -203,6 +203,9 @@ export const drawSkip = z.object({
   localDate: z.iso.date().nullable(),
   cancellable: z.boolean(),
 })
+export const drawPauseRequest = z.object({
+  resumeDate: z.iso.date().nullable(),
+})
 export const drawSkipRequest = z.object({ skip: z.boolean() })
 export const defaultSchedule = {
   timezone: 'Europe/Dublin',
@@ -240,6 +243,9 @@ export const draw = z.object({
   ),
 })
 export const todayResponse = z.object({
+  pause: z
+    .object({ resumeDate: z.iso.date(), nextDrawDate: z.iso.date() })
+    .optional(),
   serverTime: z.iso.datetime().optional(),
   serverSentAt: z.iso.datetime().optional(),
   localDate: z.iso.date(),

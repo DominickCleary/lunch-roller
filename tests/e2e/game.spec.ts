@@ -189,6 +189,57 @@ async function exerciseAdminUiAndGame(
   await drawSkipCard.getByRole('button', { name: 'Undo skip' }).click()
   await expect(drawSkipCard).toContainText('Use this for an office event')
 
+  const currentDate = (await game.today()).localDate
+  const future = new Date(`${currentDate}T00:00:00Z`)
+  future.setUTCDate(future.getUTCDate() + 35)
+  const resumeDate = future.toISOString().slice(0, 10)
+  const resumeInput = scheduleCard.getByLabel('Resume date (UTC)')
+  const pauseButton = scheduleCard.getByRole('button', { name: 'Pause wheel' })
+  const banner = page.getByTestId('countdown-banner')
+  await resumeInput.fill(currentDate)
+  await pauseButton.click()
+  expect(
+    await resumeInput.evaluate(
+      (input: HTMLInputElement) => input.validity.rangeUnderflow,
+    ),
+  ).toBe(true)
+  await resumeInput.fill(resumeDate)
+  await pauseButton.click()
+  await expect(banner).toContainText('WHEEL PAUSED')
+  await expect(page.getByTestId('wheel-target')).toHaveAttribute(
+    'data-target-date',
+    resumeDate,
+  )
+  await expect(
+    page.getByRole('button', { name: 'Add place', exact: true }),
+  ).toBeDisabled()
+  await expect(
+    page.getByRole('button', { name: 'Place bet', exact: true }),
+  ).toBeDisabled()
+  await expect(page.locator('#betting-controls')).toContainText(resumeDate)
+  await page.reload()
+  await expect(banner).toContainText('WHEEL PAUSED')
+  await expect(page.locator('.member-status')).toContainText(memberName)
+  await signIn(page)
+  await expect(resumeInput).toHaveValue(resumeDate)
+  future.setUTCDate(future.getUTCDate() + 2)
+  const updatedDate = future.toISOString().slice(0, 10)
+  await resumeInput.fill(updatedDate)
+  await scheduleCard.getByRole('button', { name: 'Update resume date' }).click()
+  await expect(page.getByTestId('wheel-target')).toHaveAttribute(
+    'data-target-date',
+    updatedDate,
+  )
+  await scheduleCard.getByRole('button', { name: 'Resume now' }).click()
+  await expect(banner).not.toContainText('WHEEL PAUSED')
+  await expect(
+    page.getByRole('button', { name: 'Add place', exact: true }),
+  ).toBeEnabled()
+  await expect(page.getByTestId('wheel-target')).toHaveAttribute(
+    'data-target-date',
+    currentDate,
+  )
+
   await scheduleCard.getByLabel('Time', { exact: true }).fill('00:00')
   await scheduleCard.getByRole('button', { name: 'Save schedule' }).click()
   await expect(page.getByText('Schedule saved.')).toBeVisible()
@@ -484,6 +535,7 @@ test.afterAll(async () => {
         await game.savePlace({ active: false }, place.id)
       }
     }
+    await game.setDrawPause(null)
     if (originalPreferences) await game.setPreferences(originalPreferences)
     if (originalSchedule) await game.setSchedule(originalSchedule)
   } finally {
@@ -515,6 +567,11 @@ test('API rejects untrusted origins, bad input, impersonation, and invalid sessi
     headers: { 'X-Participant-Id': apiParticipantId },
   })
   expect(impersonation.status()).toBe(401)
+  const memberPause = await request.put('/api/v1/admin/draw-pause', {
+    headers: { ...validOrigin(), 'X-Participant-Id': apiParticipantId },
+    data: { resumeDate: '2099-01-01' },
+  })
+  expect(memberPause.status()).toBe(401)
 
   const badCredentials = await request.post('/api/v1/admin/session', {
     data: { password: 'incorrect integration password' },
@@ -527,6 +584,12 @@ test('API rejects untrusted origins, bad input, impersonation, and invalid sessi
     headers: validOrigin(),
   })
   expect(login.status()).toBe(204)
+  const pastPause = await request.put('/api/v1/admin/draw-pause', {
+    headers: validOrigin(),
+    data: { resumeDate: '2000-01-01' },
+  })
+  expect(pastPause.status()).toBe(400)
+  expect((await game.today()).pause).toBeUndefined()
   const setCookie = login.headers()['set-cookie'] ?? ''
   expect(setCookie).toMatch(/HttpOnly/i)
   expect(setCookie).toMatch(/SameSite=Strict/i)

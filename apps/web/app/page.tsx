@@ -46,6 +46,7 @@ import {
 import { ConfirmationDialog } from './confirmation-dialog'
 import { CountdownBanner } from './countdown-banner'
 import { DailyActivity, TokenOverview } from './daily-activity'
+import { DrawPauseForm } from './draw-pause-form'
 import { HealthBadge, HealthSelect } from './health-label'
 import { PlaceActionControls, PlaceNameControl } from './place-controls'
 import { Readiness } from './readiness'
@@ -87,6 +88,24 @@ type CurrentBets = {
   maxBetsPerPlayer: number
   recent: Bet[]
 }
+// Browser timers overflow after about 25 days. Recheck distant deadlines in chunks.
+function scheduleDeadline(
+  deadline: number,
+  now: () => number,
+  callback: () => void,
+) {
+  let timer: number
+  const schedule = () => {
+    const remaining = deadline - now()
+    timer =
+      remaining > 2_147_483_647
+        ? window.setTimeout(schedule, 2_147_483_647)
+        : window.setTimeout(callback, Math.max(0, remaining))
+  }
+  schedule()
+  return () => window.clearTimeout(timer)
+}
+
 const oddsPrecision = 1_000_000
 const minimumOddsPercent = 1 / oddsPrecision
 function requiredMapValue<K, V>(map: ReadonlyMap<K, V>, key: K): V {
@@ -484,11 +503,13 @@ export default function Home() {
     return data
   }, [])
   const marketDate = currentBets?.window.localDate
-  const nextSpinDate = today?.result
-    ? marketDate && marketDate > today.result.localDate
-      ? marketDate
-      : nextBettingDate(new Date(today.result.drawnAt), today.schedule, true)
-    : today?.wheel.localDate
+  const nextSpinDate =
+    today?.pause?.nextDrawDate ??
+    (today?.result
+      ? marketDate && marketDate > today.result.localDate
+        ? marketDate
+        : nextBettingDate(new Date(today.result.drawnAt), today.schedule, true)
+      : today?.wheel.localDate)
   const spinTime = today?.schedule.time
   const spinZone = today?.schedule.timezone
   const dueAt = useMemo(
@@ -830,28 +851,27 @@ export default function Home() {
   const betCutoffAt = currentBets?.window.cutoffAt
   const betOpensAt = currentBets?.window.opensAt
   const wheelActivityPaused = Boolean(
-    betOpensAt &&
-      today?.serverTime &&
-      Date.parse(today.serverTime) < Date.parse(betOpensAt),
+    today?.pause ||
+      (betOpensAt &&
+        today?.serverTime &&
+        Date.parse(today.serverTime) < Date.parse(betOpensAt)),
   )
   const betWindowOpen = currentBets?.window.open && !wheelActivityPaused
-  const wheelPauseMessage = betOpensAt
-    ? `Wheel activity reopens at ${new Intl.DateTimeFormat('en-GB', {
-        timeZone: today?.schedule.timezone,
-        hour: '2-digit',
-        minute: '2-digit',
-      }).format(new Date(betOpensAt))} (${today?.schedule.timezone ?? ''}).`
-    : ''
+  const wheelPauseMessage = today?.pause
+    ? `Wheel paused until ${today.pause.resumeDate} (${today.schedule.timezone}).`
+    : betOpensAt
+      ? `Wheel activity reopens at ${new Intl.DateTimeFormat('en-GB', {
+          timeZone: today?.schedule.timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date(betOpensAt))} (${today?.schedule.timezone ?? ''}).`
+      : ''
   useEffect(() => {
     if (!participantId || !wheelActivityPaused || !betOpensAt) return
-    const timer = window.setTimeout(
-      () => {
-        void refresh(participantId).catch(() => undefined)
-        void refreshBets(participantId)
-      },
-      Math.max(0, Date.parse(betOpensAt) - getServerNow()),
-    )
-    return () => window.clearTimeout(timer)
+    return scheduleDeadline(Date.parse(betOpensAt), getServerNow, () => {
+      void refresh(participantId).catch(() => undefined)
+      void refreshBets(participantId)
+    })
   }, [
     participantId,
     wheelActivityPaused,
@@ -1103,17 +1123,13 @@ export default function Home() {
   const attendanceOpen = attendance?.status.open
   useEffect(() => {
     if (!attendanceOpen || !attendanceCutoff) return
-    const timer = window.setTimeout(
-      () => {
-        setAttendance((current) =>
-          current && current.status.closesAt === attendanceCutoff
-            ? { ...current, status: { ...current.status, open: false } }
-            : current,
-        )
-      },
-      Math.max(0, Date.parse(attendanceCutoff) - getServerNow()),
-    )
-    return () => clearTimeout(timer)
+    return scheduleDeadline(Date.parse(attendanceCutoff), getServerNow, () => {
+      setAttendance((current) =>
+        current && current.status.closesAt === attendanceCutoff
+          ? { ...current, status: { ...current.status, open: false } }
+          : current,
+      )
+    })
   }, [attendanceOpen, attendanceCutoff, getServerNow])
 
   async function refundSpot(placeId: string) {
@@ -1452,7 +1468,8 @@ export default function Home() {
       })
       setAdminPassword('')
       await refreshAdmin()
-      await loadSetupStatus()
+      const status = await loadSetupStatus()
+      if (status.completed) await loadToday()
       setNotice('Administrator tools unlocked.')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Login failed.')
@@ -1493,7 +1510,12 @@ export default function Home() {
       const status = await loadSetupStatus()
       if (status.completed) {
         await refresh(participantId)
-        if (route === '/admin/draw-skip') await refreshBets(participantId)
+        if (
+          ['/admin/draw-skip', '/admin/draw-pause', '/admin/schedule'].includes(
+            route,
+          )
+        )
+          await refreshBets(participantId)
       }
       setNotice(done)
       if (
@@ -2122,6 +2144,7 @@ export default function Home() {
           window={currentBets?.window ?? null}
           fallbackCutoffMinutes={today.preferences.bettingCloseMinutes}
           getServerNow={getServerNow}
+          resumeDate={today.pause?.resumeDate}
           spinning={liveReveal}
           winner={today.result ?? attendanceWinner}
         />
@@ -2324,11 +2347,13 @@ export default function Home() {
                         ? `Saved pick · ${today.result.localDate}`
                         : showingTodayResult && today?.result
                           ? `Today's winning position · ${today.result.localDate}`
-                          : today?.status === 'skipped'
-                            ? `Roll skipped for an event · next roll ${wheelTargetLabel} at ${today.schedule.time}`
-                            : wheelTargetLabel
-                              ? `Scheduled for ${wheelTargetLabel} at ${today?.schedule.time ?? ''}`
-                              : 'Loading schedule'}
+                          : today?.pause
+                            ? `Wheel paused until ${today.pause.resumeDate} · next roll ${wheelTargetLabel} at ${today.schedule.time}`
+                            : today?.status === 'skipped'
+                              ? `Roll skipped for an event · next roll ${wheelTargetLabel} at ${today.schedule.time}`
+                              : wheelTargetLabel
+                                ? `Scheduled for ${wheelTargetLabel} at ${today?.schedule.time ?? ''}`
+                                : 'Loading schedule'}
                   </span>
                 </span>
               </div>
@@ -3667,7 +3692,27 @@ export default function Home() {
                       Save schedule
                     </button>
                   </form>
-                  <div data-testid="admin-draw-skip">
+                  {today && (
+                    <DrawPauseForm
+                      key={today.pause?.resumeDate ?? 'running'}
+                      today={today}
+                      busy={busy}
+                      onSave={(resumeDate) =>
+                        void adminSave(
+                          '/admin/draw-pause',
+                          'PUT',
+                          { resumeDate },
+                          resumeDate
+                            ? `Wheel paused until ${resumeDate}.`
+                            : 'Wheel pause ended.',
+                        )
+                      }
+                    />
+                  )}
+                  <div
+                    data-testid="admin-draw-skip"
+                    hidden={Boolean(today?.pause) && !drawSkip.localDate}
+                  >
                     <p className="muted">
                       {drawSkip.localDate
                         ? `The roll scheduled for ${drawSkip.localDate} is marked to be skipped. Any open bets on it have been refunded.`
@@ -3677,7 +3722,11 @@ export default function Home() {
                       <button
                         className="button button-light"
                         type="button"
-                        disabled={busy || Boolean(drawSkip.localDate)}
+                        disabled={
+                          busy ||
+                          Boolean(drawSkip.localDate) ||
+                          Boolean(today?.pause)
+                        }
                         onClick={() =>
                           void adminSave(
                             '/admin/draw-skip',

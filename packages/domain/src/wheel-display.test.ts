@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { wheelDisplay } from './index'
+import { nextBettingDate, wheelDisplay } from './index'
 
 const weekdays = [1, 2, 3, 4, 5]
 
@@ -97,4 +97,34 @@ describe('wheelDisplay', () => {
       ),
     ).toEqual({ mode: 'upcoming', localDate: '2026-04-10' })
   })
+})
+
+it('jumps over a long break and respects local weekdays, results and individual skips', () => {
+  const schedule = { timezone: 'America/New_York', weekdays }
+  const pause = { pauseStartDate: '2026-12-11', resumeDate: '2027-01-02' }
+  const before = new Date('2026-12-11T04:59:59Z')
+  const start = new Date('2026-12-11T05:00:00Z')
+  expect(nextBettingDate(before, schedule, false, null, pause)).toBe(
+    '2026-12-10',
+  )
+  expect(nextBettingDate(before, schedule, true, null, pause)).toBe(
+    '2027-01-04',
+  )
+  expect(wheelDisplay(start, schedule, false, null, pause)).toEqual({
+    mode: 'upcoming',
+    localDate: '2027-01-04',
+  })
+  expect(wheelDisplay(start, schedule, true, null, pause)).toEqual({
+    mode: 'result',
+    localDate: '2026-12-11',
+  })
+  expect(nextBettingDate(start, schedule, false, '2027-01-04', pause)).toBe(
+    '2027-01-05',
+  )
+  expect(
+    nextBettingDate(start, schedule, false, null, {
+      ...pause,
+      resumeDate: '2027-01-01',
+    }),
+  ).toBe('2027-01-01')
 })

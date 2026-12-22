@@ -1,0 +1,3 @@
+ALTER TABLE "settings" ADD COLUMN "pause_start_date" date;--> statement-breakpoint
+ALTER TABLE "settings" ADD COLUMN "resume_date" date;--> statement-breakpoint
+ALTER TABLE "settings" ADD CONSTRAINT "settings_draw_pause" CHECK (("settings"."pause_start_date" is null and "settings"."resume_date" is null) or ("settings"."pause_start_date" is not null and "settings"."resume_date" is not null and "settings"."pause_start_date" < "settings"."resume_date"));

@@ -185,8 +185,14 @@ export const settings = pgTable(
       .notNull(),
     weekdays: integer().array().default(sql`ARRAY[1,2,3,4,5]`).notNull(),
     skipDrawDate: date('skip_draw_date'),
+    pauseStartDate: date('pause_start_date'),
+    resumeDate: date('resume_date'),
   },
   (t) => [
+    check(
+      'settings_draw_pause',
+      sql`(${t.pauseStartDate} is null and ${t.resumeDate} is null) or (${t.pauseStartDate} is not null and ${t.resumeDate} is not null and ${t.pauseStartDate} < ${t.resumeDate})`,
+    ),
     check(
       'settings_health_bonus_multiplier',
       sql`${t.healthBonusMultiplier} > 1 and ${t.healthBonusMultiplier} <= 100`,

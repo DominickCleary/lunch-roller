@@ -65,31 +65,40 @@ export function evaluateSchedule(
   }
 }
 
+type DrawPause = Readonly<{
+  pauseStartDate: string | null
+  resumeDate: string | null
+}>
+
+export function activeResumeDate(
+  localDate: string,
+  pause?: DrawPause,
+): string | null {
+  return pause?.pauseStartDate &&
+    pause.resumeDate &&
+    pause.pauseStartDate <= localDate &&
+    localDate < pause.resumeDate
+    ? pause.resumeDate
+    : null
+}
+
 /** Decide which draw the wheel presents, using the workplace's calendar clock. */
 export function wheelDisplay(
   now: Date,
   schedule: { timezone: string; weekdays: number[] },
   hasTodayResult: boolean,
   skippedDate?: string | null,
+  pause?: DrawPause,
 ): { mode: 'result' | 'upcoming'; localDate: string } {
-  const clock = localClock(now, schedule.timezone)
-  if (hasTodayResult) return { mode: 'result', localDate: clock.localDate }
-  // Keep an undrawn scheduled day visible, including delayed or late-time draws.
-  const firstOffset = 0
-  const [year, month, day] = clock.localDate.split('-').map(Number) as [
-    number,
-    number,
-    number,
-  ]
-  for (let offset = firstOffset; offset <= 14; offset++) {
-    const weekday = ((clock.weekday - 1 + offset) % 7) + 1
-    if (!schedule.weekdays.includes(weekday)) continue
-    // UTC is used only for calendar arithmetic, never to advance a zoned instant by 24h.
-    const date = new Date(Date.UTC(year, month - 1, day + offset))
-    const localDate = date.toISOString().slice(0, 10)
-    if (localDate !== skippedDate) return { mode: 'upcoming', localDate }
+  if (hasTodayResult)
+    return {
+      mode: 'result',
+      localDate: localClock(now, schedule.timezone).localDate,
+    }
+  return {
+    mode: 'upcoming',
+    localDate: nextBettingDate(now, schedule, false, skippedDate, pause),
   }
-  throw new Error('Schedule needs at least one valid weekday')
 }
 
 /** Return places strictly below a post-draw chance threshold; zero disables the rule. */
@@ -116,28 +125,33 @@ export function nextBettingDate(
   schedule: { timezone: string; weekdays: number[] },
   hasTodayDraw: boolean,
   skippedDate?: string | null,
+  pause?: DrawPause,
 ): string {
-  const clock = localClock(now, schedule.timezone)
+  const { localDate } = localClock(now, schedule.timezone)
+  // UTC is only for calendar arithmetic. Jump over a break of any length,
+  // including when searching from a previous winner for its check-in cutoff.
+  const day = new Date(`${localDate}T00:00:00Z`)
+  if (hasTodayDraw) day.setUTCDate(day.getUTCDate() + 1)
   if (
-    !hasTodayDraw &&
-    schedule.weekdays.includes(clock.weekday) &&
-    clock.localDate !== skippedDate
+    !schedule.weekdays.some(
+      (weekday) => Number.isInteger(weekday) && weekday >= 1 && weekday <= 7,
+    )
   )
-    return clock.localDate
-  const [year, month, day] = clock.localDate.split('-').map(Number) as [
-    number,
-    number,
-    number,
-  ]
-  for (let offset = 1; offset <= 14; offset++) {
-    const weekday = ((clock.weekday - 1 + offset) % 7) + 1
-    if (!schedule.weekdays.includes(weekday)) continue
-    const localDate = new Date(Date.UTC(year, month - 1, day + offset))
-      .toISOString()
-      .slice(0, 10)
-    if (localDate !== skippedDate) return localDate
+    throw new Error('Schedule needs at least one valid weekday')
+  while (true) {
+    const candidate = day.toISOString().slice(0, 10)
+    const resumeDate = activeResumeDate(candidate, pause)
+    if (resumeDate) {
+      day.setTime(Date.parse(`${resumeDate}T00:00:00Z`))
+      continue
+    }
+    if (
+      candidate !== skippedDate &&
+      schedule.weekdays.includes(day.getUTCDay() || 7)
+    )
+      return candidate
+    day.setUTCDate(day.getUTCDate() + 1)
   }
-  throw new Error('Schedule needs at least one valid weekday')
 }
 
 function localMinuteAsUtc(instant: Date, timezone: string): number {
