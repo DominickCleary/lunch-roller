@@ -47,6 +47,7 @@ import {
   changeInfluenceRequest,
   createSuggestionRequest,
   dailyActivityQuery,
+  drawPauseRequest,
   economySettings,
   gamePreferences,
   healthLevel,
@@ -63,6 +64,7 @@ import {
   wheelColor,
 } from '@lunch/contracts'
 import {
+  activeResumeDate,
   bettingCutoff,
   evaluateSchedule,
   influenceWeight,
@@ -86,6 +88,7 @@ import {
   gte,
   inArray,
   isNull,
+  lt,
   lte,
   or,
   sql,
@@ -472,6 +475,7 @@ async function tokenLedgerActivity(
               draw.localDate === actionDate && draw.drawnAt <= row.createdAt,
           ),
           configuration.skipDrawDate,
+          configuration,
         )
     }
     return { ...row, inferredDrawLocalDate }
@@ -492,17 +496,25 @@ async function wheelPeriodOpensAt(
   row: typeof settings.$inferSelect,
   now: Date,
 ) {
-  if (row.postDrawDelayMinutes === 0) return null
+  const resumeDate = activeResumeDate(
+    localClock(now, row.timezone).localDate,
+    row,
+  )
+  const resumeAt = resumeDate
+    ? scheduledInstant(resumeDate, '00:00', row.timezone).toISOString()
+    : null
+  if (row.postDrawDelayMinutes === 0) return resumeAt
   const [lastDraw] = await tx
     .select({ drawnAt: draws.drawnAt })
     .from(draws)
     .where(lte(draws.drawnAt, now))
     .orderBy(desc(draws.drawnAt))
     .limit(1)
-  if (!lastDraw) return null
-  return new Date(
+  if (!lastDraw) return resumeAt
+  const delayUntil = new Date(
     lastDraw.drawnAt.getTime() + row.postDrawDelayMinutes * 60_000,
   ).toISOString()
+  return resumeAt && resumeAt > delayUntil ? resumeAt : delayUntil
 }
 
 async function requireWheelPeriod(tx: Tx, now: Date) {
@@ -547,6 +559,7 @@ async function attendanceWindow(tx: Tx, now: Date) {
     schedule,
     last.localDate === localClock(last.drawnAt, schedule.timezone).localDate,
     row.skipDrawDate,
+    row,
   )
   const [market] = await tx
     .select()
@@ -929,7 +942,13 @@ async function wheelEventDrawDate(tx: Tx, now: Date): Promise<string> {
     .select({ id: draws.id })
     .from(draws)
     .where(eq(draws.localDate, localDate))
-  return nextBettingDate(now, schedule, Boolean(todayDraw), row.skipDrawDate)
+  return nextBettingDate(
+    now,
+    schedule,
+    Boolean(todayDraw),
+    row.skipDrawDate,
+    row,
+  )
 }
 
 async function recordWheelEvent(
@@ -1566,6 +1585,7 @@ export class GameService {
       schedule,
       Boolean(todayDraw),
       row.skipDrawDate,
+      row,
     )
     let [market] = await tx
       .select()
@@ -1977,6 +1997,66 @@ export class GameService {
     return getScheduleFromRow(row)
   }
 
+  async setDrawPause(resumeDate: string | null, now?: Date) {
+    if (!drawPauseRequest.safeParse({ resumeDate }).success)
+      fail(400, 'INVALID_RESUME_DATE', 'Choose a valid resume date.')
+    return transaction(this.database, async (tx) => {
+      const [row] = await tx.select().from(settings).where(eq(settings.id, 1))
+      if (!row)
+        fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
+      const instant = now ?? new Date()
+      const schedule = getScheduleFromRow(row)
+      const { localDate } = localClock(instant, schedule.timezone)
+      if (resumeDate !== null && resumeDate <= localDate)
+        fail(400, 'INVALID_RESUME_DATE', 'Choose a resume date after today.')
+      const current = activeResumeDate(localDate, row)
+      if (resumeDate === current) return { resumeDate }
+
+      // Keep the elapsed part of a break for check-in deadlines anchored to a past winner.
+      const start = current ? row.pauseStartDate! : localDate
+      const end = resumeDate ?? localDate
+      let skipDrawDate = row.skipDrawDate
+      if (resumeDate) {
+        const skipped = await tx
+          .select({ id: bettingMarkets.id })
+          .from(bettingMarkets)
+          .where(
+            and(
+              eq(bettingMarkets.status, 'open'),
+              gte(bettingMarkets.localDate, localDate),
+              lt(bettingMarkets.localDate, resumeDate),
+            ),
+          )
+        for (const market of skipped)
+          await this.refundMarket(tx, market.id, 'void')
+      } else if (evaluateSchedule(instant, schedule).due) {
+        // Ending a break after lunch must not trigger a late roll on the next tick.
+        const [draw] = await tx
+          .select({ id: draws.id })
+          .from(draws)
+          .where(eq(draws.localDate, localDate))
+        if (!draw) skipDrawDate = localDate
+      }
+      await tx
+        .update(settings)
+        .set({
+          pauseStartDate: start < end ? start : null,
+          resumeDate: start < end ? end : null,
+          skipDrawDate,
+        })
+        .where(eq(settings.id, 1))
+      await recordWheelEvent(tx, {
+        kind: 'schedule-changed',
+        drawLocalDate: await wheelEventDrawDate(tx, instant),
+        createdAt: instant,
+        description: resumeDate
+          ? `Wheel paused until ${resumeDate} (${schedule.timezone}).`
+          : 'Wheel pause ended early.',
+      })
+      return { resumeDate }
+    })
+  }
+
   async getDrawSkip(now = new Date()): Promise<DrawSkip> {
     const [row] = await this.database.db
       .select()
@@ -1986,8 +2066,9 @@ export class GameService {
     return drawSkipFromRow(row, now)
   }
 
-  async setDrawSkip(skip: boolean, now = new Date()): Promise<DrawSkip> {
+  async setDrawSkip(skip: boolean, at?: Date): Promise<DrawSkip> {
     return transaction(this.database, async (tx) => {
+      const now = at ?? new Date()
       const [row] = await tx.select().from(settings).where(eq(settings.id, 1))
       if (!row)
         fail(503, 'NOT_INITIALIZED', 'Game settings are not initialized.')
@@ -2018,6 +2099,12 @@ export class GameService {
         return drawSkipFromRow(row, now)
       }
 
+      if (activeResumeDate(clock.localDate, row))
+        fail(
+          409,
+          'WHEEL_ACTIVITY_PAUSED',
+          'End the wheel pause before skipping another roll.',
+        )
       if (row.skipDrawDate && row.skipDrawDate >= clock.localDate)
         return drawSkipFromRow(row, now)
 
@@ -2163,6 +2250,7 @@ export class GameService {
           getScheduleFromRow(configuration),
           Boolean(todayDraw),
           configuration.skipDrawDate,
+          configuration,
         )
         const activity = await tokenLedgerActivity(
           typedTx,
@@ -3659,9 +3747,11 @@ export class GameService {
           .innerJoin(draws, eq(attendance.drawId, draws.id))
           .groupBy(draws.placeId)
         const evaluated = evaluateSchedule(now, schedule)
+        const resumeDate = activeResumeDate(clock.localDate, settingsRow)
         const status = existing
           ? 'drawn'
-          : settingsRow.skipDrawDate === clock.localDate
+          : settingsRow.skipDrawDate === clock.localDate ||
+              (resumeDate && evaluated.scheduled)
             ? 'skipped'
             : !evaluated.scheduled
               ? 'not-scheduled'
@@ -3679,11 +3769,24 @@ export class GameService {
             multiplier: settingsRow.healthBonusMultiplier,
           },
           status,
+          pause: resumeDate
+            ? {
+                resumeDate,
+                nextDrawDate: nextBettingDate(
+                  now,
+                  schedule,
+                  Boolean(existing),
+                  settingsRow.skipDrawDate,
+                  settingsRow,
+                ),
+              }
+            : undefined,
           wheel: wheelDisplay(
             now,
             schedule,
             Boolean(existing),
             settingsRow.skipDrawDate,
+            settingsRow,
           ),
           result: existing ? drawView(existing) : null,
           restaurantCheckIns,
@@ -3696,12 +3799,9 @@ export class GameService {
 
   async drawIfDue(now?: Date): Promise<DrawResponse | null> {
     return transaction(this.database, async (tx) => {
-      const [setup] = await tx
-        .select({ completed: settings.setupCompleted })
-        .from(settings)
-        .where(eq(settings.id, 1))
-      if (!setup?.completed) return null
-      const schedule = await currentSchedule(tx)
+      const [rule] = await tx.select().from(settings).where(eq(settings.id, 1))
+      if (!rule?.setupCompleted) return null
+      const schedule = getScheduleFromRow(rule)
       // Resolve the live clock after the serialization lock: a waiting tick may cross midnight.
       const instant = now ?? new Date()
       await this.refundExpiredMarkets(tx, instant)
@@ -3712,11 +3812,11 @@ export class GameService {
         .from(draws)
         .where(eq(draws.localDate, due.localDate))
       if (existing) return drawView(existing)
-      const [skip] = await tx
-        .select({ localDate: settings.skipDrawDate })
-        .from(settings)
-        .where(eq(settings.id, 1))
-      if (skip?.localDate === due.localDate) return null
+      if (
+        rule.skipDrawDate === due.localDate ||
+        activeResumeDate(due.localDate, rule)
+      )
+        return null
       const active = await tx
         .select()
         .from(places)
@@ -3727,18 +3827,17 @@ export class GameService {
       const odds = probabilities(active)
       const winnerId = selectPlace(active, sample)!
       const winner = active.find((place) => place.id === winnerId)!
-      const [rule] = await tx.select().from(settings).where(eq(settings.id, 1))
       const healthRule = {
-        enabled: rule!.healthBonusEnabled,
-        multiplier: rule!.healthBonusMultiplier,
+        enabled: rule.healthBonusEnabled,
+        multiplier: rule.healthBonusMultiplier,
       }
-      const winnerMultiplier = rule!.winnerMultiplier
+      const winnerMultiplier = rule.winnerMultiplier
       const nextWeights = postDrawWeights(
         active,
         winner.id,
         healthRule,
         winnerMultiplier,
-        rule!.winnerChanceReductionPoints,
+        rule.winnerChanceReductionPoints,
       )
       const healthy = active.filter(
         (place) =>
@@ -3753,7 +3852,7 @@ export class GameService {
           winner.id,
           { ...healthRule, enabled: false },
           winnerMultiplier,
-          rule!.winnerChanceReductionPoints,
+          rule.winnerChanceReductionPoints,
         ),
       )
       const afterBonus = probabilities(nextWeights)
@@ -3774,16 +3873,16 @@ export class GameService {
       const removalIds = new Set(
         placesBelowChanceThreshold(
           nextWeights,
-          rule!.autoRemoveBelowChancePercent,
+          rule.autoRemoveBelowChancePercent,
         ),
       )
       const winnerChance = afterBonus.find(
         (place) => place.id === winner.id,
       )?.probability
       if (
-        rule!.removeWinnerBelowChancePercent > 0 &&
+        rule.removeWinnerBelowChancePercent > 0 &&
         winnerChance !== undefined &&
-        winnerChance * 100 < rule!.removeWinnerBelowChancePercent
+        winnerChance * 100 < rule.removeWinnerBelowChancePercent
       )
         removalIds.add(winner.id)
       if (!nextWeights.some((place) => place.id === winner.id))
@@ -3814,7 +3913,7 @@ export class GameService {
           placeId: winner.id,
           placeName: winner.name,
           snapshot,
-          spinDurationMs: rule!.wheelSpinSeconds * 1000,
+          spinDurationMs: rule.wheelSpinSeconds * 1000,
           spinStartsAt: wheelSpinStart(
             scheduledInstant(due.localDate, schedule.time, schedule.timezone),
             instant,

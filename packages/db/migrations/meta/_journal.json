@@ -162,6 +162,13 @@
       "when": 1797506345367,
       "tag": "0022_wheel_management_events",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797939282473,
+      "tag": "0023_wheel_pause",
+      "breakpoints": true
     }
   ]
 }

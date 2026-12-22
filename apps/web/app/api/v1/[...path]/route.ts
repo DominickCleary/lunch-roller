@@ -18,6 +18,7 @@ import {
   currentInfluenceResponse,
   dailyActivityQuery,
   dailyActivityResponse,
+  drawPauseRequest,
   drawSkip,
   drawSkipRequest,
   economySettings,
@@ -573,6 +574,10 @@ async function dispatch(request: NextRequest, context: Context) {
       return response(
         await game.setSchedule(parse(scheduleSchema, await body(request))),
       )
+    if (route === '/admin/draw-pause' && method === 'PUT') {
+      const { resumeDate } = parse(drawPauseRequest, await body(request))
+      return response(await game.setDrawPause(resumeDate))
+    }
     if (route === '/admin/draw-skip' && method === 'GET')
       return response(drawSkip.parse(await game.getDrawSkip()))
     if (route === '/admin/draw-skip' && method === 'PUT') {

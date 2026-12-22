@@ -99,6 +99,9 @@ test('navbar Help explains current rules, refreshes changed settings, and works 
     modal.getByRole('region', { name: 'Health balance' }),
   ).toContainText('×1.6 weight')
   await expect(modal.getByRole('region', { name: 'The wheel' })).toContainText(
+    'pause the wheel until a chosen date',
+  )
+  await expect(modal.getByRole('region', { name: 'The wheel' })).toContainText(
     '9 seconds',
   )
   await expect(modal.getByRole('region', { name: 'The wheel' })).toContainText(

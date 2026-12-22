@@ -108,9 +108,11 @@ export function RulesHelp({
                   server draw decides the winner each scheduled day.
                 </p>
                 <p>
-                  An administrator can skip the next roll for an office event.
-                  Any open bets and staged influence for that date are refunded,
-                  and the wheel moves on to the following scheduled roll.
+                  An administrator can skip the next roll or pause the wheel
+                  until a chosen date. Skipped rolls refund open bets and staged
+                  influence. During a break, betting and wheel purchases pause
+                  too. Rolls resume on the first scheduled day on or after the
+                  resume date.
                 </p>
                 <p>
                   {economy.winnerChanceReductionPoints > 0 ? (

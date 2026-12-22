@@ -13,6 +13,7 @@ type Props = {
   window: BettingWindow | null
   fallbackCutoffMinutes: number
   getServerNow: () => number
+  resumeDate?: string
   spinning: boolean
   winner?: { placeName: string; localDate: string } | null
 }
@@ -25,16 +26,18 @@ export function CountdownBanner({
   fallbackCutoffMinutes,
   getServerNow,
   spinning,
+  resumeDate,
   winner,
 }: Props) {
   const [, setTick] = useState(0)
   useEffect(() => {
+    if (resumeDate && !spinning) return
     const timer = globalThis.setInterval(
       () => setTick((tick) => tick + 1),
       1000,
     )
     return () => globalThis.clearInterval(timer)
-  }, [])
+  }, [resumeDate, spinning])
 
   const state = countdownState({
     now: getServerNow(),
@@ -97,18 +100,29 @@ export function CountdownBanner({
           {window?.localDate === localDate ? window.drawTime : drawTime}
         </strong>
       </div>
-      <div className={`countdown-timer${showingSpin ? ' countdown-spin' : ''}`}>
-        <span className="countdown-eyebrow">{label}</span>
-        <strong
-          className="countdown-value"
-          data-testid={showingSpin ? 'spin-countdown' : 'bet-cutoff-countdown'}
-          role="timer"
-          aria-label={accessibleValue}
-          aria-live="off"
+      {resumeDate && !spinning ? (
+        <div className="countdown-timer countdown-spin" role="status">
+          <span className="countdown-eyebrow">WHEEL PAUSED</span>
+          <strong>Resumes {calendarDateLabel(resumeDate)}</strong>
+        </div>
+      ) : (
+        <div
+          className={`countdown-timer${showingSpin ? ' countdown-spin' : ''}`}
         >
-          {value}
-        </strong>
-      </div>
+          <span className="countdown-eyebrow">{label}</span>
+          <strong
+            className="countdown-value"
+            data-testid={
+              showingSpin ? 'spin-countdown' : 'bet-cutoff-countdown'
+            }
+            role="timer"
+            aria-label={accessibleValue}
+            aria-live="off"
+          >
+            {value}
+          </strong>
+        </div>
+      )}
       <nav className="member-shortcuts" aria-label="Member shortcuts">
         <a href="#betting-controls">Bets</a>
         <a href="#member-controls">Check-in</a>

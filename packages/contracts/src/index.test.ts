@@ -8,6 +8,7 @@ import {
   defaultEconomySettings,
   defaultGamePreferences,
   defaultSchedule,
+  drawPauseRequest,
   economySettings,
   gamePreferences,
   healthRuleSettings,
@@ -520,4 +521,17 @@ it('validates the restaurant walking limit and supplies a compatible default', (
         venueEligibilityCriteria,
       }).success,
     ).toBe(false)
+})
+
+it('requires a valid calendar date or an explicit end to a draw pause', () => {
+  for (const resumeDate of [null, '2027-01-04']) {
+    expect(drawPauseRequest.parse({ resumeDate })).toEqual({ resumeDate })
+  }
+  for (const resumeDate of [
+    undefined,
+    '',
+    '2027-02-29',
+    '2027-01-04T00:00:00Z',
+  ])
+    expect(drawPauseRequest.safeParse({ resumeDate }).success).toBe(false)
 })

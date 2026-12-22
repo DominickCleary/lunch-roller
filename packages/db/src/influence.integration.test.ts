@@ -14,6 +14,7 @@ import {
   places,
   settings,
   tokenLedger,
+  wheelEvents,
 } from './schema'
 
 const database = createDatabase()
@@ -38,9 +39,20 @@ const placeIds = [target.id, unaffected.id]
 const marketIds: string[] = []
 const betIds: string[] = []
 const drawIds: string[] = []
+const pauseStart = new Date('2202-12-23T01:00:00Z')
+const resumedDraw = new Date('2203-01-10T03:00:00Z')
+const lateResume = new Date('2203-01-11T04:00:00Z')
 
 afterAll(async () => {
   try {
+    await database.db
+      .delete(wheelEvents)
+      .where(
+        and(
+          eq(wheelEvents.kind, 'schedule-changed'),
+          inArray(wheelEvents.createdAt, [pauseStart, resumedDraw, lateResume]),
+        ),
+      )
     if (marketIds.length)
       await database.db
         .delete(influenceLots)
@@ -85,6 +97,9 @@ afterAll(async () => {
       await database.db
         .update(settings)
         .set({
+          pauseStartDate: originalSettings.pauseStartDate,
+          resumeDate: originalSettings.resumeDate,
+          skipDrawDate: originalSettings.skipDrawDate,
           timezone: originalSettings.timezone,
           spinTime: originalSettings.spinTime,
           weekdays: originalSettings.weekdays,
@@ -674,4 +689,121 @@ it('refunds pending units on schedule changes, deactivation and exact odds overr
       (place) => place.boosts === 0 && place.reductions === 0,
     ),
   ).toBe(true)
+})
+
+it('refunds skipped markets and keeps the wheel inactive until local midnight, then draws on schedule', async () => {
+  await service.setSchedule({
+    timezone: 'Asia/Tokyo',
+    time: '12:00',
+    weekdays: [1, 2, 3, 4, 5],
+  })
+  await service.correctTokens(
+    { participantId: owner.id, delta: 50, reason: 'Break test' },
+    crypto.randomUUID(),
+  )
+  const balance = (await service.wallet(owner.id)).balance
+  const previous = await service.drawIfDue(new Date('2202-12-22T03:00:00Z'))
+  drawIds.push(previous!.id)
+  const start = pauseStart
+  const localDate = '2202-12-23'
+  const placeId = unaffected.id
+  const baseWeight = (await service.listPlaces()).find(
+    (p) => p.id === placeId,
+  )!.logWeight
+  const boost = {
+    localDate,
+    placeId,
+    action: 'boost' as const,
+    change: 1 as const,
+  }
+  await service.changeInfluence(owner.id, boost, crypto.randomUUID(), start)
+  const bet = await service.setBet(
+    owner.id,
+    { localDate, placeId, stake: 4 },
+    crypto.randomUUID(),
+    start,
+  )
+  betIds.push(bet.bet!.id)
+  await expect(service.setDrawPause(localDate, start)).rejects.toMatchObject({
+    code: 'INVALID_RESUME_DATE',
+  })
+  await service.setDrawPause('2203-01-01', start)
+  await service.setDrawPause('2203-01-08', start)
+  await service.setDrawPause('2203-01-08', start)
+  expect((await service.wallet(owner.id)).balance).toBe(balance)
+  expect(
+    (await service.listPlaces()).find((p) => p.id === placeId)!.logWeight,
+  ).toBeCloseTo(baseWeight)
+  const during = new Date('2203-01-07T14:59:59Z')
+  const next = '2203-01-10'
+  const paused = await service.currentBets(owner.id, during)
+  const markets = await database.db
+    .select()
+    .from(bettingMarkets)
+    .where(inArray(bettingMarkets.localDate, [localDate, next]))
+  marketIds.push(...markets.map((m) => m.id))
+  expect(paused.window).toMatchObject({
+    localDate: next,
+    open: false,
+    opensAt: '2203-01-07T15:00:00.000Z',
+  })
+  expect((await service.tokenOverview(owner.id, during)).spinLocalDate).toBe(
+    next,
+  )
+  expect(await service.attendanceStatus(owner.id, during)).toMatchObject({
+    drawId: previous!.id,
+    open: true,
+    closesAt: paused.window.cutoffAt,
+  })
+  await expect(
+    service.changeInfluence(
+      owner.id,
+      { ...boost, localDate: next },
+      crypto.randomUUID(),
+      during,
+    ),
+  ).rejects.toMatchObject({ code: 'INFLUENCE_CLOSED' })
+  await expect(
+    service.setBet(
+      owner.id,
+      { localDate: next, placeId, stake: 1 },
+      crypto.randomUUID(),
+      during,
+    ),
+  ).rejects.toMatchObject({ code: 'BETTING_CLOSED' })
+  await expect(
+    service.purchase(
+      owner.id,
+      { placeId, action: 'remove' },
+      crypto.randomUUID(),
+      during,
+    ),
+  ).rejects.toMatchObject({ code: 'WHEEL_ACTIVITY_PAUSED' })
+  for (const instant of [
+    new Date('2202-12-23T03:00:00Z'),
+    new Date('2203-01-03T08:00:00Z'),
+    during,
+  ]) {
+    expect(await service.drawIfDue(instant)).toBeNull()
+    expect(await service.today(instant)).toMatchObject({
+      status: 'skipped',
+      pause: { resumeDate: '2203-01-08', nextDrawDate: next },
+      wheel: { localDate: next },
+    })
+  }
+  const midnight = new Date('2203-01-07T15:00:00Z')
+  expect((await service.today(midnight)).pause).toBeUndefined()
+  expect((await service.currentBets(owner.id, midnight)).window.open).toBe(true)
+  expect(await service.drawIfDue(new Date('2203-01-08T03:00:00Z'))).toBeNull()
+  const due = resumedDraw
+  const resumed = await service.drawIfDue(due)
+  drawIds.push(resumed!.id)
+  expect(resumed?.localDate).toBe(next)
+  expect((await service.drawIfDue(due))?.id).toBe(resumed?.id)
+  await service.setDrawPause('2203-01-12', due)
+  expect((await service.today(due)).result?.id).toBe(resumed?.id)
+  const late = lateResume
+  await service.setDrawPause(null, late)
+  expect(await service.drawIfDue(late)).toBeNull()
+  expect((await service.today(late)).pause).toBeUndefined()
 })
